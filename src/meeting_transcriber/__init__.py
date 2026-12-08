@@ -1,1 +1,1 @@
-"""mtr：用 MOSS-Audio 把長會議錄音轉成逐字稿。"""
+"""mtr：用 MOSS-Transcribe-Diarize 把多人會議錄音轉成標好說話人的逐字稿。"""

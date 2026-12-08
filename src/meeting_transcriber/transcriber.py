@@ -1,109 +1,162 @@
-"""載入 MOSS-Audio、轉錄單一片段，壞掉時自動補救。"""
+"""MOSS-Transcribe-Diarize 批次轉錄：同時跑多段，失敗的段落重跑或切半。"""
 import gc
+import json
 import re
+from dataclasses import dataclass
+from pathlib import Path
 
 import numpy as np
 import torch
-from torch import nn
+from transformers import Qwen2Tokenizer, WhisperFeatureExtractor
 
-from .audio import SAMPLE_RATE, fmt_time, quietest_split
-from .moss.modeling import MossAudioModel
-from .memory import max_new_tokens
-from .moss.processing import MossAudioProcessor
+from . import kvcache
+from .audio import SAMPLE_RATE, quietest_split
+from .memory import MemoryModel
+from .moss.modeling import MossTranscribeDiarizeForConditionalGeneration
+from .moss.processing import MossTranscribeDiarizeProcessor
 
-# 官方使用說明的轉錄提示詞：輸出一整段連續文字（有標點、沒有時間戳）。
-PROMPT = "请转录这段音频。"
-REPETITION_PENALTY = 1.0      # 不加懲罰，標點最多
-RETRY_REPETITION_PENALTY = 1.05   # 卡住時改用；1.1 會讓標點幾乎消失
-MAX_SPLIT_DEPTH = 2
+# 官方預設提示詞（OpenMOSS inference_utils.DEFAULT_PROMPT）
+PROMPT = ("请将音频转写为文本，每一段需以起始时间戳和说话人编号（[S01]、[S02]、[S03]…）开头，"
+          "正文为对应的语音内容，并在段末标注结束时间戳，以清晰标明该段语音范围。")
+REPETITION_PENALTY = 1.0
+RETRY_REPETITION_PENALTY = 1.05
+MAX_SPLIT_DEPTH = 2          # 重跑仍失敗就切半，最多切兩層（一段最短約 1/4）
+_UTTERANCE = re.compile(r"\[([\d.]+)\]\[(S\d+)\](.*?)\[([\d.]+)\]", re.S)
+_REPEAT = re.compile(r"(\S{1,4}?)(?:[\s，,、。]*\1){9,}")      # 同一字/詞連續重複 10 次
 
 
-class _LastTokenLMHead(nn.Module):
-    """預填時只算最後一個位置的 logits（整段序列 × 15 萬詞彙會多吃 2~3 GB 顯存）。"""
-
-    def __init__(self, head: nn.Linear):
-        super().__init__()
-        self.head = head
-
-    def forward(self, hidden_states):
-        return self.head(hidden_states[:, -1:, :])
+@dataclass
+class Utterance:
+    start: float        # 整份錄音中的秒數
+    end: float
+    segment: int        # 第幾段（說話人編號只在同一段內一致）
+    speaker: str        # 段內編號，例如 S01
+    text: str
 
 
 def failure_reason(text: str, hit_limit: bool) -> str | None:
-    """判斷轉錄是否壞掉，回傳原因；沒壞回傳 None。"""
     if hit_limit:
-        return "輸出用完上限（卡在重複迴圈）"
-    if re.search(r"(\S{1,4}?)(?:[\s，,、。]*\1){9,}", text):
-        return "同一個字或詞連續重複 10 次以上"
+        return "輸出用完上限（可能卡住）"
+    m = _REPEAT.search(_UTTERANCE.sub(r"\3", text))
+    if m:
+        return f"「{m.group(1)}」連續重複 10 次以上"
     return None
 
 
-def _clean(text: str) -> str:
-    text = re.sub(r"(?<=[一-鿿])\s+(?=[一-鿿])", "", text)   # 「最 后 那 个」→「最后那个」
-    return re.sub(r"\s+", " ", text).strip()
-
-
 class Transcriber:
-    def __init__(self, model_dir, log=print):
-        self.log = log
-        self.model = MossAudioModel.from_pretrained(
-            model_dir,
-            dtype=torch.bfloat16,
-            device_map="cuda:0",          # 權重直接進 GPU，不先佔滿系統記憶體
-            low_cpu_mem_usage=True,
-            attn_implementation="sdpa",
-        ).eval()
-        self.model.lm_head = _LastTokenLMHead(self.model.lm_head)
-        # 音訊編碼器預設一次處理 64 塊（每塊 4 秒），峰值約 750 MB；改成 8 塊一批，結果相同
-        self.model.audio_encoder.conv_chunksize = 8
-        self.processor = MossAudioProcessor.from_pretrained(model_dir)
-        eos = self.model.generation_config.eos_token_id
-        self._pad_id = eos[0] if isinstance(eos, list) else eos   # 單段輸入用不到 padding，只是避免警告
-
-    def close(self):
-        """卸載模型、釋放顯存。"""
-        del self.model, self.processor
-        gc.collect()
-        torch.cuda.empty_cache()
-
-    @torch.inference_mode()
-    def _generate(self, audio: np.ndarray, repetition_penalty: float) -> tuple[str, bool]:
-        limit = max_new_tokens(len(audio) / SAMPLE_RATE)   # 依片段長度推算，超過就當成卡住
-        inputs = self.processor(PROMPT, audio).to(self.model.device)
-        inputs["audio_data"] = inputs["audio_data"].to(self.model.dtype)
-        inputs["audio_input_mask"] = inputs["input_ids"] == self.processor.audio_token_id
-        out = self.model.generate(
-            **inputs,
-            max_new_tokens=limit,
-            do_sample=False,
-            num_beams=1,
-            repetition_penalty=repetition_penalty,
-            use_cache=True,
-            pad_token_id=self._pad_id,
+    def __init__(self, model_dir: Path, mem: MemoryModel, log=print):
+        kvcache.install()
+        self.mem, self.log = mem, log
+        self.model = MossTranscribeDiarizeForConditionalGeneration.from_pretrained(
+            model_dir, dtype=torch.bfloat16, attn_implementation="sdpa").to("cuda").eval()
+        proc_cfg = json.loads((model_dir / "processor_config.json").read_text())
+        self.processor = MossTranscribeDiarizeProcessor(
+            feature_extractor=WhisperFeatureExtractor.from_pretrained(model_dir),
+            tokenizer=Qwen2Tokenizer.from_pretrained(model_dir),
+            chat_template=(model_dir / "chat_template.jinja").read_text(),
+            **{k: proc_cfg[k] for k in ("audio_tokens_per_second", "audio_merge_size",
+                                         "time_marker_every_seconds", "enable_time_marker")},
         )
-        new_tokens = out[0, inputs["input_ids"].shape[1]:]
-        text = self.processor.decode(new_tokens).strip()
-        hit_limit = len(new_tokens) >= limit
+        self.prompt = self.processor.apply_chat_template(
+            [{"role": "user", "content": [{"type": "audio"}, {"type": "text", "text": PROMPT}]}],
+            tokenize=False, add_generation_prompt=True)
+        eos = self.model.generation_config.eos_token_id
+        self.eos = set(eos if isinstance(eos, list) else [eos])
+
+    def _generate(self, audios: list[np.ndarray], penalty: float) -> list[tuple[str, bool]]:
+        """同時轉錄多段，回傳每段 (原始輸出, 是否用完輸出上限)。
+        同批補靜音到一樣長，輸入長度相同就不需要 padding。"""
+        n = max(len(a) for a in audios)
+        padded = [np.pad(a, (0, n - len(a))) for a in audios]
+        inputs = self.processor(text=[self.prompt] * len(padded), audio=padded, return_tensors="pt").to("cuda")
+        inputs["input_features"] = inputs["input_features"].to(torch.bfloat16)
+        prompt_len = inputs["input_ids"].shape[1]
+        limit = self.mem.max_new_tokens(n / SAMPLE_RATE)
+        kvcache.CAPACITY = prompt_len + limit
+        try:
+            with torch.inference_mode():
+                out = self.model.generate(**inputs, max_new_tokens=limit, do_sample=False,
+                                          repetition_penalty=penalty)
+        finally:
+            kvcache.CAPACITY = 0
+        results = []
+        for row in out[:, prompt_len:].tolist():
+            stop = next((i for i, t in enumerate(row) if t in self.eos), None)
+            tokens = row if stop is None else row[:stop]
+            results.append((self.processor.tokenizer.decode(tokens, skip_special_tokens=True).strip(), stop is None))
         del inputs, out
         torch.cuda.empty_cache()
-        return text, hit_limit
+        return results
 
-    def transcribe(self, audio: np.ndarray, start: float, depth: int = 0) -> list[str]:
-        """轉錄一個片段，回傳「[開始–結束] 內容」的行。
-        壞掉時：先用防重複設定重跑同一段；還是壞，才從中間最安靜處切兩半各自重跑（最多切兩層）。"""
-        end = start + len(audio) / SAMPLE_RATE
-        where = f"{fmt_time(start)}–{fmt_time(end)}"
-        text, hit_limit = self._generate(audio, REPETITION_PENALTY)
-        why = failure_reason(text, hit_limit)
-        if why:
-            self.log(f"  ⚠ {where} {why}，改用防重複設定重跑")
-            text, hit_limit = self._generate(audio, RETRY_REPETITION_PENALTY)
-            why = failure_reason(text, hit_limit)
-        if why and depth < MAX_SPLIT_DEPTH and end - start > 30:
-            self.log(f"  ⚠ {where} 仍然{why}，切成兩半重跑")
-            cut = quietest_split(audio)
-            return (self.transcribe(audio[:cut], start, depth + 1)
-                    + self.transcribe(audio[cut:], start + cut / SAMPLE_RATE, depth + 1))
-        if why:
-            self.log(f"  ⚠ {where} 重跑仍失敗（{why}），保留結果，請人工檢查")
-        return [f"[{where}] {_clean(text)}"]
+    def _run_batches(self, jobs: list[dict], batch: int, penalty: float):
+        """jobs 依長度由長到短分批；顯存不足時該批砍半重來。結果寫回 job["text"]、job["fail"]。"""
+        jobs = sorted(jobs, key=lambda j: j["end"] - j["start"], reverse=True)
+        i = 0
+        while i < len(jobs):
+            group = jobs[i:i + batch]
+            try:
+                outs = self._generate([j["audio"] for j in group], penalty)
+            except torch.cuda.OutOfMemoryError:
+                torch.cuda.empty_cache()
+                if batch == 1:
+                    raise
+                batch = max(1, batch // 2)
+                self.log(f"  ⚠ 顯存不足，改成一次 {batch} 段")
+                continue
+            for j, (text, hit_limit) in zip(group, outs):
+                j["text"], j["fail"] = text, failure_reason(text, hit_limit)
+            i += len(group)
+            self.done += sum(j["end"] - j["start"] for j in group if not j["fail"])
+            self.log(f"  {self.done / self.total:4.0%}  一次 {len(group)} 段完成"
+                     + "".join(f"；⚠ {j['label']} {j['fail']}" for j in group if j["fail"]))
+        return batch
+
+    def transcribe(self, read, segments: list[tuple[float, float]], budget_gib: float) -> list[Utterance]:
+        """read(start, end) 讀出音訊。每輪：全部以 rp 1.0 跑 → 失敗的以 rp 1.05 重跑 → 還失敗就切半進下一輪。"""
+        from .audio import fmt_time
+        self.total, self.done = sum(e - s for s, e in segments), 0.0
+        jobs = [dict(start=s, end=e, depth=0, label=f"{fmt_time(s)}–{fmt_time(e)}") for s, e in segments]
+        finished = []
+        while jobs:
+            longest = max(j["end"] - j["start"] for j in jobs)
+            batch = self.mem.batch_size(longest, budget_gib)
+            if batch == 0:
+                raise SystemExit(f"顯存不足：{budget_gib:.1f} GiB 放不下一段 {longest:.0f} 秒的音訊，請用 -m 選更短的段落")
+            for j in jobs:
+                j["audio"] = read(j["start"], j["end"])
+            batch = self._run_batches(jobs, batch, REPETITION_PENALTY)
+            retry = [j for j in jobs if j["fail"]]
+            if retry:
+                self.log(f"  {len(retry)} 段以 repetition penalty {RETRY_REPETITION_PENALTY} 重跑")
+                self._run_batches(retry, batch, RETRY_REPETITION_PENALTY)
+            next_jobs = []
+            for j in jobs:
+                if not j["fail"]:
+                    finished.append(j)
+                elif j["depth"] < MAX_SPLIT_DEPTH:
+                    mid = j["start"] + quietest_split(j["audio"]) / SAMPLE_RATE
+                    self.log(f"  {j['label']} 重跑仍失敗，在 {fmt_time(mid)} 切半")
+                    for s, e in ((j["start"], mid), (mid, j["end"])):
+                        next_jobs.append(dict(start=s, end=e, depth=j["depth"] + 1,
+                                              label=f"{fmt_time(s)}–{fmt_time(e)}"))
+                else:
+                    self.log(f"  ⚠ {j['label']} 切半後仍失敗（{j['fail']}），保留現有結果")
+                    finished.append(j)
+                j.pop("audio")
+            jobs = next_jobs
+
+        finished.sort(key=lambda j: j["start"])
+        utterances = []
+        for n, j in enumerate(finished):
+            seg_len = j["end"] - j["start"]
+            for a, spk, text, b in _UTTERANCE.findall(j["text"]):
+                a, b, text = float(a), float(b), text.strip()
+                if text and a < seg_len:          # 超過片段長度的是補上的靜音
+                    utterances.append(Utterance(j["start"] + a, j["start"] + min(b, seg_len), n, spk, text))
+        return utterances
+
+    def close(self):
+        """卸載模型，釋放顯存。"""
+        del self.model
+        gc.collect()
+        torch.cuda.empty_cache()

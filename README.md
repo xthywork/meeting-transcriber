@@ -1,28 +1,41 @@
 # meeting-transcriber（mtr）
 
-用 [MOSS-Audio](https://github.com/OpenMOSS/MOSS-Audio) 4B-Instruct 把長會議錄音轉成逐字稿，在單張 12 GB 顯卡（例如 RTX 3060）上就能跑。
-輸出的逐字稿是給語言模型讀的，不做排版：每段一行，開頭標上這段的時間範圍。
+用 [MOSS-Transcribe-Diarize](https://huggingface.co/OpenMOSS-Team/MOSS-Transcribe-Diarize)（0.9B）把多人會議錄音轉成逐字稿，並標出整場一致的說話人。
+單張 12 GB 顯卡（例如 RTX 3060）上，2 小時的會議約 4~11 分鐘轉完（看每段長度）。
+逐字稿是給語言模型讀的，不做排版：每次換人一行，開頭是開始時間與說話人。
 
 ```
-[00:00–03:34] 嗯，对，就是那，那个东西还是要把它处理一下的。……
-
-[03:34–07:14] ……
+[00:14] P02：哦，但这条有脚
+[00:15] P01：对，有脚的那一条
+[00:25] P01：所以就是说，所以还是要把它整理一下……
 ```
 
 ## 安裝
 
-需要 NVIDIA 顯卡（約 11 GB 顯存）、ffmpeg、[uv](https://docs.astral.sh/uv/)。
+需要 NVIDIA 顯卡、ffmpeg、[uv](https://docs.astral.sh/uv/)。
 
 ```bash
-git clone git@github.com:xthybot/meeting-transcriber.git ~/meeting-transcriber
-uv tool install -e ~/meeting-transcriber
+git clone https://github.com/xthybot/meeting-transcriber.git ~/meeting-transcriber
+uv tool install -e ~/meeting-transcriber --python 3.12
 ```
 
-第一次執行時會從 Hugging Face 下載模型權重（約 10 GB）。權重放在：
+第一次執行時會從 Hugging Face 下載轉錄模型（約 1.8 GB）與聲紋模型（約 80 MB），版本固定。權重放在：
 
 1. 設定 `MTR_WEIGHTS_DIR` 指定的資料夾；
 2. 沒指定、且用 `-e` 從專案資料夾安裝：專案裡的 `weights/`（不進 git）；
 3. 其他情況：`~/.local/share/meeting-transcriber/`。
+
+## 使用
+
+```bash
+mtr 會議.m4a                          # 依顯存自動選段長，輸出 會議_transcript.md（放在錄音檔旁邊）
+mtr -m fast 會議.m4a                  # 每段 3 分鐘
+mtr -m 7 -v 10 會議.m4a -o 逐字稿.md   # 每段 7 分鐘，顯存最多用 10 GB
+mtr -h                                # 列出可用指令
+mtr -help                             # 詳細說明
+```
+
+跑完（或中途出錯、按 Ctrl+C）都會卸載模型、釋放顯存。
 
 ## 設定
 
@@ -31,75 +44,100 @@ uv tool install -e ~/meeting-transcriber
 
 | 指令參數 | 環境變數 | 預設 | 說明 |
 |---|---|---|---|
-| `--max-vram` | `MTR_MAX_VRAM_GB` | 整張顯卡 | 最多使用幾 GB 顯存 |
-| `--segment-seconds` | `MTR_SEGMENT_SECONDS` | 依顯存推算 | 每段長度（秒） |
-| `--segment-tolerance` | `MTR_SEGMENT_TOLERANCE` | 30 | 切點可前後移動幾秒，在範圍內挑停頓最久處切 |
+| `-m` | `MTR_MODE` | 依顯存自動選 | 每段長度：`high` 15 分、`mid` 10 分、`low` 5 分、`fast` 3 分，或直接給分鐘數 |
+| `-v` | `MTR_MAX_VRAM_GB` | 總顯存 × 80% | 顯存用量上限（GB） |
+| `-o` | | `<檔名>_transcript.md` | 逐字稿存檔位置 |
 | `--min-silence` | `MTR_MIN_SILENCE` | 0.5 | 停多久（秒）才算停頓 |
-| `--weights-dir` | `MTR_WEIGHTS_DIR` | 見上方 | 模型權重資料夾 |
+| `--weights-dir` | `MTR_WEIGHTS_DIR` | 見「安裝」 | 模型權重資料夾 |
 
-### 顯存推算
+### 每段長度（-m）
 
-所有數字都從模型的 `config.json` 和權重檔讀出來（`src/meeting_transcriber/memory.py`）：
+錄音切成多段，一次並行跑好幾段。切點一律在「段長 ± 30 秒」內挑停頓最久的地方，不會切斷句子。
+段越短，一次能並行的段數越多、越快；但每段裡每個人講的話變少，跨段對應說話人時比較容易把同一個人拆成好幾個編號。
 
-- **權重**：權重檔記錄的總大小，4B-Instruct 是 9.73 GiB。
-- **每秒音訊多用的顯存**：輸入每秒 14 個 token（音訊 12.5 + 時間標記 1.5）；
-  每個 token 的 KV cache 是 2 × 36 層 × 8 個 KV head × 128 維 × 2 bytes = 144 KiB；
-  預填時每個 token 還有約 109 KiB 的中間張量（MLP、attention、RMSNorm）。合計每秒約 3.46 MiB。
-- **保留**：CUDA context 與 cuBLAS 工作區（torch 算不到）約 0.3~0.4 GiB，另留 0.3 GiB 給記憶體碎片，共 0.6 GiB。
-
-**峰值 ≈ 9.73 GiB + 秒數 × 3.46 MiB**。最長片段取下面兩者較小的：
-
-- **顯存**：(可用顯存 − 0.6 − 9.73) ÷ 3.46 MiB
-- **模型長度上限**：模型一次最多處理 `max_position_embeddings` = 40960 個 token（輸入 + 輸出），超過訓練範圍輸出會失真。
-  每秒音訊最多用 22 個 token（輸入 14 + 輸出 8），只用到上限的 80%：40960 × 0.8 ÷ 22 ≈ **1489 秒**
-
-沒指定每段長度時，以實測驗證過的 RTX 3060 12 GB 每段 240 秒為基準，顯存越多段落越長，但邊際效應遞減：
-**最長片段每翻倍，預設長度只多 25%**，也就是
-
-> 預設長度 = 240 × (最長片段 ÷ 385)^log2(1.25) 秒（385 秒是 3060 的最長片段）
-
-且不超過「最長片段 − 移動範圍」，無條件捨去到 10 秒。
-
-| 可用顯存 | 最長片段 | 預設每段 |
+| `-m` | 每段 | 實測（2 小時、4~5 人的會議，RTX 3060 12 GB） |
 |---|---|---|
-| 10.5 GiB | 51 秒 | 放不下，停止 |
-| 11 GiB | 199 秒 | 160±30 秒 |
-| 11.63 GiB（RTX 3060 12 GB） | 385 秒 | **240±30 秒**（基準） |
-| 15.6 GiB（16 GB 顯卡）以上 | 1489 秒（模型長度上限） | 370±30 秒 |
+| `high` | 15 分鐘 | 一次 3 段約 11 分鐘；說話人最乾淨 |
+| `mid` | 10 分鐘 | 一次 4 段約 8 分鐘；一次 3 段（12 GB 卡的預設）約 10 分鐘 |
+| `low` | 5 分鐘 | 一次 8 段約 5 分鐘 |
+| `fast` | 3 分鐘 | 一次 10~12 段約 4 分鐘；多出幾個只講幾個字的零碎編號 |
+| 數字 | 該分鐘數 | 不設上限；超過 15 分鐘沒實測過，模型可能提早結束、漏掉後段（會印警告） |
 
-實測對照（RTX 3060）：270 秒預估 10.64 / 實測 10.6 GiB；300 秒預估 10.74 / 實測 10.8 GiB；600 秒預估 11.76 GiB，實測顯存不足。
+四種段長的字數相同（約 Whisper 的 1.13 倍），每段都完整轉完；差別只在說話人。
 
-設定的長度加上移動範圍超過最長片段時，會自動縮短並提醒；顯卡被其他程式佔用時也會提醒。
+### 顯存推算（-v）
 
-### 卡住的判斷上限
+**可用顯存**
 
-每段最多輸出 **秒數 × 8** 個 token，超過就當成卡在重複迴圈：
-華語說話一般每秒 4~6 字、很快約 7~8 字，取 8；模型的 tokenizer 每字（含標點）平均 0.71、最高 0.83 token，取 1。
+- 沒有 `-v`：顯卡總顯存 × 80%，留兩成餘裕給其他程式與估計誤差。
+- 有 `-v`：就用這個數字，剛好用滿；同時設成硬上限，跑的時候不會超過。超過顯卡總顯存時以總顯存為準。
 
-## 使用
+**一次跑幾段**
 
-```bash
-mtr 會議.m4a                                  # 輸出 會議_transcript.md（放在錄音檔旁邊）
-mtr 會議.m4a -o 逐字稿.md
-mtr --segment-seconds 240 --max-vram 11 會議.m4a
-```
+> 段數 = ⌊(可用顯存 − 保留 0.6 GiB − 權重 1.69 GiB) ÷ 每段用量⌋
 
-2 小時的會議約 20 分鐘轉完。跑完（或中途出錯、按 Ctrl+C）都會卸載模型、釋放顯存。
+數字都從模型的設定檔讀出來（`src/meeting_transcriber/memory.py`）。每段用量以最長片段（段長 + 30 秒）計算：
+
+- **輸入**：音訊每秒 12.5 個 token，加上每 5 秒一個時間標記，共每秒約 13.3 個。
+- **輸出上限**：每秒音訊 12.5 個 token（4 次整場實測，每段最多 12.0）。超過就當成卡住。
+- **KV cache**：(輸入 + 輸出上限) × 112 KiB（2 × 28 層 × 8 個 KV head × 128 維 × 2 bytes），一次配置好。
+- **預填暫存**：每個輸入 token 約 30 KiB（實測 26~29 KiB）。
+- **保留 0.6 GiB**：CUDA context 與 cuBLAS 工作區約 0.3~0.4 GiB，另留 0.3 GiB 給記憶體碎片。
+
+| 段長 | 最長片段 | 每段用量 |
+|---|---|---|
+| high | 930 秒 | 2.94 GiB |
+| mid | 630 秒 | 2.00 GiB |
+| low | 330 秒 | 1.06 GiB |
+| fast | 210 秒 | 0.68 GiB |
+
+**沒有 `-m` 時**：從 high 往下試，選第一個一次能並行至少 3 段的段長；都不到 3 段時選 fast。
+一次跑約 3 段時速度已經明顯提升；再往下縮短，說話人越容易被拆散。
+
+| 顯卡 | 沒有 `-v`（× 80%） | `-v` 用滿總顯存 |
+|---|---|---|
+| 8 GB | low × 3 段 | low × 5 段 |
+| 12 GB（11.63 GiB） | **mid × 3 段** | high × 3 段 |
+| 16 GB | high × 3 段 | high × 4 段 |
+| 24 GB | high × 5 段 | high × 7 段 |
+
+例：12 GB 卡沒有 `-v` → 11.63 × 80% = 9.30 GiB，扣保留與權重剩 7.01 GiB；
+high 只能 ⌊7.01 ÷ 2.94⌋ = 2 段，mid 可以 ⌊7.01 ÷ 2.00⌋ = 3 段 → 選 mid。
+
+**指定分鐘數時**：顯存連一段都放不下就直接報錯，並告訴你最長能放幾分鐘；
+超過模型一次能處理的 131072 個 token（約 85 分鐘）也會報錯。KV cache 不會改放到系統記憶體（太慢，一般電腦的 RAM 也放不下）。
+
+實測對照（RTX 3060）：mid × 3 段預估 7.7 / 實測 7.5 GiB；mid × 4 段預估 10.1 / 實測 9.9 GiB；fast × 12 段預估 11.0 / 實測 10.7 GiB。
+萬一跑到一半顯存不足（例如其他程式突然佔用），會自動改成一次跑一半的段數。
 
 ## 流程
 
 1. **找停頓**：ffmpeg 量出平均音量，比平均小 2 dB 以下、持續 0.5 秒（可設定）以上的地方算停頓。
-2. **切段**：從頭開始，每段在「長度 ± 移動範圍」之間挑停頓最久的地方切，不會切斷句子；長度預設依顯存推算。
-3. **轉錄**：每段用官方提示詞「请转录这段音频。」，不取樣、不加重複懲罰（標點最多）。
+2. **切段**：從頭開始，每段在「段長 ± 30 秒」之間挑停頓最久的地方切，不會切斷句子。
+3. **轉錄**：一次並行多段（同一批補靜音到一樣長），用官方提示詞，不取樣、不加重複懲罰。
+   模型輸出 `[開始][S01]內容[結束]`，S01 這類編號只在同一段內一致。
 4. **檢查與補救**：符合下面任一條就算失敗——
-   - 輸出到上限（片段秒數 × 8 個 token）還沒停：卡在重複迴圈；
+   - 輸出到上限（片段秒數 × 12.5 個 token）還沒停：卡住；
    - 同一個字或詞（1~4 字）連續重複 10 次以上。
 
-   失敗時先改用 `repetition_penalty=1.05` 重跑同一段；還是失敗，從中間最安靜處切兩半各自重跑（最多切兩層）；都救不回來就保留結果並提醒人工檢查。
-5. **輸出**：只留逐字稿一個檔案，不留暫存檔。
+   失敗的段改用 `repetition_penalty=1.05` 重跑；還是失敗，從中間最安靜處切兩半重跑（最多切兩層）；
+   都救不回來就保留結果並提醒人工檢查。
+5. **對應說話人**：卸載轉錄模型後，用聲紋模型（ECAPA）把各段的說話人對起來：
+   - 每段每個人取 1.5 秒以上的句子（每句最多 10 秒、共最多 60 秒）算平均聲紋；
+   - 相似度高於 0.5 才合併成同一人，同一段的兩個人一定不合併；
+   - 講話太短的人併到最像的人，不夠像就算新的人；
+   - 依說話總時間由多到少編成 P01、P02…。整場約 5 秒。
+6. **輸出**：只留逐字稿一個檔案，不留暫存檔。
 
-為了塞進 12 GB 顯卡做的調整：模型以 bf16 載入、attention 用 sdpa、預填時只算最後一個位置的 logits、音訊編碼器每批只處理 8 塊。
+### 加速：KV cache 原地寫入
+
+Transformers 預設的 KV cache 每產生一個 token 就把整段已存的內容複製一次，並行越多段越慢，等於白並行。
+`kvcache.py` 改成一次配置好「輸入 + 輸出上限」的空間，之後原地寫入：
+一次 3 段、每段 15 分鐘時，每步 45.9 → 22.6 ms，總吞吐 65 → 133 token/秒。
+這是替換 Transformers 內部函式做到的，只在 Transformers 5.x 驗證過，其他版本會直接報錯而不是默默算錯。
 
 ## 授權
 
-`src/meeting_transcriber/moss/` 改寫自 [OpenMOSS/MOSS-Audio](https://github.com/OpenMOSS/MOSS-Audio)（commit 66326e6），以 Apache License 2.0 授權，全文見 `LICENSES/Apache-2.0.txt`；各檔開頭註明了修改內容。模型權重同樣以 Apache License 2.0 授權。
+`src/meeting_transcriber/moss/` 來自 [OpenMOSS-Team/MOSS-Transcribe-Diarize](https://huggingface.co/OpenMOSS-Team/MOSS-Transcribe-Diarize)（revision 10304d9），
+以 Apache License 2.0 授權，全文見 `LICENSES/Apache-2.0.txt`；各檔開頭註明了修改內容。
+轉錄模型權重與聲紋模型 [speechbrain/spkrec-ecapa-voxceleb](https://huggingface.co/speechbrain/spkrec-ecapa-voxceleb) 同樣以 Apache License 2.0 授權。

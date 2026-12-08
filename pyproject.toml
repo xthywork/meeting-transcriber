@@ -1,13 +1,14 @@
 [project]
 name = "meeting-transcriber"
-version = "0.1.0"
-description = "用 MOSS-Audio 把長會議錄音轉成給語言模型讀的逐字稿（單張 12 GB 顯卡）"
+version = "0.2.0"
+description = "用 MOSS-Transcribe-Diarize 把多人會議錄音轉成標好說話人的逐字稿，給語言模型讀"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 dependencies = [
-    "torch==2.9.1",
-    "transformers==4.57.1",
-    "accelerate",
+    "torch==2.11.0",
+    "torchaudio==2.11.0",
+    "transformers==5.27.0",
+    "speechbrain==1.1.2",
     "safetensors",
     "huggingface_hub",
     "numpy",
@@ -23,6 +24,7 @@ build-backend = "hatchling.build"
 
 [tool.uv.sources]
 torch = { index = "pytorch-cu128" }
+torchaudio = { index = "pytorch-cu128" }
 
 [[tool.uv.index]]
 name = "pytorch-cu128"

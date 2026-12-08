@@ -1,81 +1,75 @@
-"""從模型架構推算顯存用量，決定片段最長可以多長。
+"""推算一次能並行幾段（batch size）。
 
-峰值 ≈ 權重 + 片段秒數 × 每秒用量：
-- 權重：權重檔 model.safetensors.index.json 記錄的總大小（bf16 原樣載入）。
-- 輸入長度：音訊每秒 12.5 個 token，另外每 2 秒插入一個 3 位數的時間標記（每秒 1.5 token）。
-- KV cache：每個 token 存 K、V 兩份，每層 kv_heads × head_dim 個 bf16。
-- 預填暫存：一次處理一層，最大的中間張量是 MLP 的 gate/up/乘積（3 × intermediate）、
-  attention 的 q 與展開後的 k/v、輸出（4 × heads × head_dim），都是 bf16；
-  加上 RMSNorm 轉成 float32 的兩份 hidden。
-- 輸出：每秒音訊最多 OUTPUT_TOKENS_PER_SECOND 個 token（見下）。
-預填時是「輸入 × (KV + 暫存)」，生成到最後是「(輸入 + 輸出) × KV」，取較大者。
-片段長度另外受模型長度上限限制：(輸入 + 輸出) 不超過 max_position_embeddings 的 80%。
+峰值 ≈ 權重 + 保留 + 並行段數 × 每段用量
+- 權重：權重檔 model.safetensors.index.json 記錄的總大小（0.9B，bf16 約 1.69 GiB）。
+- 每段用量 = KV cache +預填暫存：
+  - KV cache：一次配置「輸入 + 最多輸出」個 token（見 kvcache.py），
+    每個 token 2 × 層數 × KV heads × head_dim × 2 bytes（28 × 8 × 128 → 112 KiB）。
+  - 輸入：音訊每秒 audio_tokens_per_second（12.5）個 token，
+    另外每 time_marker_every_seconds（5）秒插入最多 4 位數的時間標記（每秒 0.8），共 13.3 token/秒。
+  - 輸出：每秒音訊最多 OUTPUT_TOKENS_PER_SECOND 個 token（見下）。
+  - 預填暫存：實測 4 種設定（3/5/10/15 分鐘一段）峰值比「權重 + KV」多 0.84~1.0 GiB，
+    對應同批預填 3.2 萬~3.7 萬個 token，約 26~29 KiB/token，取 30 KiB。
+- 保留：CUDA context 與 cuBLAS 工作區（torch 算不到）約 0.3~0.4 GiB，另留 0.3 GiB 給記憶體碎片。
+實測對照（RTX 3060）：10 分 × 4 段推算 10.2 / 實測 9.7 GiB；15 分 × 3 段推算 10.6 / 實測 10.1 GiB。
 """
 import json
-import math
 from dataclasses import dataclass
 from pathlib import Path
 
 GIB = 2**30
-BF16, FP32 = 2, 4
-
-AUDIO_TOKENS_PER_SECOND = 12.5
-TIME_MARKER_TOKENS_PER_SECOND = 1.5
-
-# 每秒音訊最多輸出幾個 token：華語說話一般每秒 4~6 字、很快約 7~8 字，取 8；
-# tokenizer 實測每字（含標點）平均 0.71、最高 0.83 token，取 1.0。超過就當成卡在重複迴圈。
-OUTPUT_TOKENS_PER_SECOND = 8.0
-MIN_OUTPUT_TOKENS = 256
-
-# 模型一次最多處理 max_position_embeddings 個 token（輸入 + 輸出），超過訓練範圍輸出會失真；只用到 80%
-CONTEXT_USAGE = 0.8
-
-# torch 計算不到的部分：CUDA context 與 cuBLAS 工作區約 0.3~0.4 GiB，另留 0.3 GiB 給記憶體碎片
+BF16 = 2
+# 每秒音訊最多輸出幾個 token（時間戳 + 說話人 + 文字）：實測 4 次整場轉錄每段最高 12.0，取 12.5。
+# 超過就當成沒講完，那段會切半重跑。
+OUTPUT_TOKENS_PER_SECOND = 12.5
+PREFILL_BYTES_PER_TOKEN = 30 * 1024
 RESERVED_GIB = 0.6
-
-
-def max_new_tokens(seconds: float) -> int:
-    return max(MIN_OUTPUT_TOKENS, int(seconds * OUTPUT_TOKENS_PER_SECOND + 0.5))
 
 
 @dataclass(frozen=True)
 class MemoryModel:
     weights_gib: float
-    gib_per_second: float
-    context_seconds: float      # 模型長度上限允許的最長片段
+    input_tokens_per_second: float
+    kv_bytes_per_token: int
+    context_tokens: int         # 模型一次最多處理的 token 數（輸入 + 輸出）
 
     @classmethod
     def from_model_dir(cls, model_dir: Path) -> "MemoryModel":
         index = json.loads((model_dir / "model.safetensors.index.json").read_text())
-        lm = json.loads((model_dir / "config.json").read_text())["language_config"]
-        layers, hidden = lm["num_hidden_layers"], lm["hidden_size"]
-        heads, kv_heads, head_dim = lm["num_attention_heads"], lm["num_key_value_heads"], lm["head_dim"]
+        text = json.loads((model_dir / "config.json").read_text())["text_config"]
+        proc = json.loads((model_dir / "processor_config.json").read_text())
+        marker = 4 / proc["time_marker_every_seconds"] if proc.get("enable_time_marker") else 0
+        kv = 2 * text["num_hidden_layers"] * text["num_key_value_heads"] * text["head_dim"] * BF16
+        return cls(index["metadata"]["total_size"] / GIB, proc["audio_tokens_per_second"] + marker, kv,
+                   text["max_position_embeddings"])
 
-        kv_per_token = 2 * layers * kv_heads * head_dim * BF16
-        act_per_token = (3 * lm["intermediate_size"] + 4 * heads * head_dim) * BF16 + 2 * hidden * FP32
-        in_per_second = AUDIO_TOKENS_PER_SECOND + TIME_MARKER_TOKENS_PER_SECOND
-        prefill = in_per_second * (kv_per_token + act_per_token)
-        decode = (in_per_second + OUTPUT_TOKENS_PER_SECOND) * kv_per_token
-        context = CONTEXT_USAGE * lm["max_position_embeddings"] / (in_per_second + OUTPUT_TOKENS_PER_SECOND)
-        return cls(index["metadata"]["total_size"] / GIB, max(prefill, decode) / GIB, context)
+    def max_new_tokens(self, seconds: float) -> int:
+        return int(seconds * OUTPUT_TOKENS_PER_SECOND) + 64
 
-    def peak_gib(self, seconds: float) -> float:
-        return self.weights_gib + seconds * self.gib_per_second
+    def input_tokens(self, seconds: float) -> int:
+        return int(seconds * self.input_tokens_per_second) + 128      # 提示詞與特殊 token
 
-    def max_seconds(self, budget_gib: float) -> float:
-        """一個片段最長幾秒：顯存（扣掉保留量）與模型長度上限的 80% 取小；放不下模型回傳 0。"""
-        by_vram = max(0.0, (budget_gib - RESERVED_GIB - self.weights_gib) / self.gib_per_second)
-        return min(by_vram, self.context_seconds)
+    def per_segment_gib(self, seconds: float) -> float:
+        n_in = self.input_tokens(seconds)
+        kv = (n_in + self.max_new_tokens(seconds)) * self.kv_bytes_per_token
+        return (kv + n_in * PREFILL_BYTES_PER_TOKEN) / GIB
 
+    def batch_size(self, seconds: float, budget_gib: float) -> int:
+        """最長 seconds 秒的片段，在 budget_gib 內一次能並行幾段（放不下一段回傳 0）。"""
+        free = budget_gib - RESERVED_GIB - self.weights_gib
+        return max(0, int(free / self.per_segment_gib(seconds)))
 
-# 預設每段長度：以實測過的 RTX 3060 12 GB（torch 可用 11.63 GiB）每段 240 秒為基準。
-# 顯存越多段落可以越長，但邊際效應遞減：可放的最長片段每翻倍，預設長度只多 25%。
-REFERENCE_VRAM_GIB = 11.63
-REFERENCE_SECONDS = 240
-GROWTH_PER_DOUBLING = 1.25
+    def total_tokens(self, seconds: float) -> int:
+        return self.input_tokens(seconds) + self.max_new_tokens(seconds)
 
+    def max_seconds(self, budget_gib: float) -> int:
+        """budget_gib 內單段最長可放幾秒（只跑一段時），同時不超過模型長度上限。"""
+        lo, hi = 0, 10**6
+        while lo < hi:
+            mid = (lo + hi + 1) // 2
+            ok = self.batch_size(mid, budget_gib) >= 1 and self.total_tokens(mid) <= self.context_tokens
+            lo, hi = (mid, hi) if ok else (lo, mid - 1)
+        return lo
 
-def default_segment_seconds(mem: MemoryModel, limit: float) -> float:
-    """依「最長可放幾秒」推算預設每段長度（還沒扣掉切點移動範圍）。"""
-    ratio = limit / mem.max_seconds(REFERENCE_VRAM_GIB)
-    return REFERENCE_SECONDS * ratio ** math.log2(GROWTH_PER_DOUBLING)
+    def peak_gib(self, seconds: float, batch: int) -> float:
+        return self.weights_gib + batch * self.per_segment_gib(seconds)

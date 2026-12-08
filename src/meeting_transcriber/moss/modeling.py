@@ -1,374 +1,271 @@
-# 來自 OpenMOSS/MOSS-Audio src/modeling_moss_audio.py（Apache-2.0，commit 66326e6）。
+# 來自 Hugging Face OpenMOSS-Team/MOSS-Transcribe-Diarize（Apache-2.0，revision 10304d9）的 modeling_moss_transcribe_diarize.py。
 # 唯一修改：import 路徑改成本套件內的相對路徑。
-from typing import Optional, List, Union, Tuple, Any
-import math
+"""MossTranscribeDiarizeForConditionalGeneration: Whisper-Medium + VQAdaptor + Qwen3-0.6B.
+
+Architecture:
+    log-mel input_features -> HF WhisperEncoder
+             -> 4x time merge  (B, T, 1024) -> (B, T/4, 4096)
+             -> VQAdaptor       (4096 -> 1024)
+             -> masked_scatter into text embeddings
+             -> Qwen3-0.6B decoder -> logits
+"""
+
+from __future__ import annotations
+
+from typing import Optional
+
 import torch
-import torch.nn as nn
-import torch.nn.functional as F
-from transformers.modeling_outputs import CausalLMOutputWithPast, BaseModelOutputWithPast
-from transformers.utils.auto_docstring import auto_docstring
-from transformers.modeling_utils import PreTrainedModel
-from transformers.generation.utils import GenerationMixin
+from torch import nn
+from transformers import GenerationMixin, PreTrainedModel
+from transformers.modeling_outputs import CausalLMOutputWithPast
+from transformers.models.qwen3.modeling_qwen3 import Qwen3Model
+from transformers.models.whisper.modeling_whisper import WhisperEncoder
+from transformers.utils import torch_compilable_check
 
-from transformers.models.qwen3.modeling_qwen3 import Qwen3Model, Qwen3DecoderLayer
-from transformers.models.whisper.modeling_whisper import WhisperEncoderLayer
-
-from .configuration import MossAudioEncoderConfig, MossAudioConfig
+from .configuration import MossTranscribeDiarizeConfig
 
 
-class SinusoidsPositionEmbedding(nn.Module):
-    def __init__(self, num_positions: int, embedding_dim: int):
+class VQAdaptor(nn.Module):
+    """Projects merged Whisper features to LM hidden dim.
+
+    ``Linear(in → hidden) → SiLU → Linear(hidden → hidden) → LayerNorm``
+    """
+
+    def __init__(self, input_dim: int, hidden_size: int, norm_eps: float = 1e-6):
         super().__init__()
-        max_timescale = 10000.0
-        log_timescale_increment = math.log(max_timescale) / (embedding_dim // 2 - 1)
-        inv_timescales = torch.exp(
-            -log_timescale_increment * torch.arange(embedding_dim // 2).float()
-        )
-        self.register_buffer("inv_timescales", inv_timescales, persistent=False)
-
-    def forward(self, seq_len: int, device: torch.device):
-        scaled_time = torch.arange(
-            seq_len, device=device, dtype=self.inv_timescales.dtype
-        ).unsqueeze(1) * self.inv_timescales.unsqueeze(0)
-        sin_emb = torch.sin(scaled_time)
-        cos_emb = torch.cos(scaled_time)
-        pos_emb = torch.cat([sin_emb, cos_emb], dim=1)
-        return pos_emb.unsqueeze(0)
-
-
-class MossAudioEncoder(nn.Module):
-    """Audio encoder with conv-stem downsampling and Whisper transformer layers."""
-
-    def __init__(self, config: MossAudioEncoderConfig):
-        super().__init__()
-        self.config = config
-        self.gelu = nn.GELU()
-
-        self.conv1 = nn.Conv2d(
-            1,
-            config.downsample_hidden_size,
-            kernel_size=(3, 3),
-            stride=(2, 2),
-            padding=(1, 1),
-        )
-        self.conv2 = nn.Conv2d(
-            config.downsample_hidden_size,
-            config.downsample_hidden_size,
-            kernel_size=(3, 3),
-            stride=(2, 2),
-            padding=(1, 1),
-        )
-        self.conv3 = nn.Conv2d(
-            config.downsample_hidden_size,
-            config.downsample_hidden_size,
-            kernel_size=(3, 3),
-            stride=(2, 2),
-            padding=(1, 1),
+        self.layers = nn.Sequential(
+            nn.Linear(input_dim, hidden_size, bias=True),
+            nn.SiLU(),
+            nn.Linear(hidden_size, hidden_size, bias=True),
+            nn.LayerNorm(hidden_size, eps=norm_eps, bias=True),
         )
 
-        # 128 mel bins / 8 = 16 after 3 convs with stride=2
-        self.stem_proj = nn.Linear(config.downsample_hidden_size * 16, config.d_model)
-        self.embed_positions = SinusoidsPositionEmbedding(
-            config.max_source_positions, config.d_model
-        )
-        self.layers = nn.ModuleList(
-            [WhisperEncoderLayer(config) for _ in range(config.encoder_layers)]
-        )
-        self.layer_norm = nn.LayerNorm(config.d_model, eps=config.layer_norm_eps)
-        self.out_proj = (
-            nn.Linear(config.d_model, config.output_dim, bias=False)
-            if config.output_dim != config.d_model
-            else nn.Identity()
-        )
-
-        self.deepstack_encoder_layer_indexes = list(
-            config.deepstack_encoder_layer_indexes or []
-        )
-        self._deepstack_capture_map = {
-            layer_idx: capture_idx
-            for capture_idx, layer_idx in enumerate(self.deepstack_encoder_layer_indexes)
-        }
-
-        self.n_window = int(config.n_window)
-        self.chunk_frames = int(self.n_window * 2)
-        self.conv_chunksize = int(config.conv_chunksize)
-
-    @property
-    def dtype(self) -> torch.dtype:
-        return self.conv1.weight.dtype
-
-    @staticmethod
-    def _compute_downsampled_length(lengths: torch.Tensor) -> torch.Tensor:
-        def conv_out_len(L):
-            return (L - 1) // 2 + 1
-
-        return conv_out_len(conv_out_len(conv_out_len(lengths)))
-
-    def _encode_chunk_batch(
-        self,
-        input_features: torch.Tensor,
-        seq_lengths: torch.Tensor,
-    ) -> Tuple[torch.Tensor, List[torch.Tensor]]:
-        """Encode a batch of (already padded) chunks through the conv stem and
-        transformer layers. Returns (last_hidden, ordered_deepstack_hidden_states).
-        """
-        if input_features.dim() == 2:
-            input_features = input_features.unsqueeze(0)
-
-        downsampled_lengths = self._compute_downsampled_length(seq_lengths)
-
-        # [B, n_mels, T] -> [B, 1, n_mels, T]
-        x = input_features.unsqueeze(1)
-        x = self.gelu(self.conv1(x))
-        x = self.gelu(self.conv2(x))
-        x = self.gelu(self.conv3(x))
-
-        # [B, C, F, T] -> [B, T, C*F]
-        x = x.permute(0, 3, 1, 2).contiguous().flatten(2)
-        x = self.stem_proj(x)
-
-        max_len = int(downsampled_lengths.max().item())
-        if x.size(1) > max_len:
-            x = x[:, :max_len, :]
-
-        positions = self.embed_positions(x.shape[1], x.device)
-        x = x + positions.to(x.dtype)
-
-        padding_mask = (
-            torch.arange(x.size(1), device=x.device)[None, :] >= downsampled_lengths[:, None]
-        )
-        attention_mask = (1.0 - (~padding_mask).to(dtype=x.dtype)) * torch.finfo(x.dtype).min
-        attention_mask = attention_mask.unsqueeze(1).unsqueeze(1)
-
-        deepstack_hidden_states: List[Optional[torch.Tensor]] = [None] * len(
-            self.deepstack_encoder_layer_indexes
-        )
-        for layer_idx, layer in enumerate(self.layers):
-            x = layer(
-                x,
-                attention_mask,
-                layer_head_mask=None,
-                output_attentions=False,
-            )[0]
-            capture_idx = self._deepstack_capture_map.get(layer_idx)
-            if capture_idx is not None:
-                deepstack_hidden_states[capture_idx] = x
-
-        x = self.layer_norm(x)
-        x = self.out_proj(x)
-
-        ordered_deepstack_hidden_states = [
-            h for h in deepstack_hidden_states if h is not None
-        ]
-        if not isinstance(self.out_proj, nn.Identity):
-            ordered_deepstack_hidden_states = [
-                self.out_proj(h) for h in ordered_deepstack_hidden_states
-            ]
-        return x, ordered_deepstack_hidden_states
-
-    def forward(
-        self,
-        input_features: torch.Tensor,
-        feature_lens: Optional[torch.Tensor] = None,
-        output_deepstack_hidden_states: bool = True,
-    ) -> BaseModelOutputWithPast:
-        if input_features.dim() == 3:
-            if feature_lens is None:
-                feature_lens = torch.full(
-                    (input_features.size(0),),
-                    input_features.size(-1),
-                    dtype=torch.long,
-                    device=input_features.device,
-                )
-            else:
-                feature_lens = feature_lens.to(
-                    device=input_features.device, dtype=torch.long
-                )
-            valid_chunks = [
-                input_features[i, :, : int(feature_lens[i].item())]
-                for i in range(int(input_features.shape[0]))
-            ]
-            input_features = torch.cat(valid_chunks, dim=1)
-        elif input_features.dim() != 2:
-            raise ValueError(
-                f"Expected [n_mels, T] or [B, n_mels, T], got {tuple(input_features.shape)}."
-            )
-
-        if feature_lens is None:
-            feature_lens = torch.tensor(
-                [int(input_features.shape[1])],
-                device=input_features.device,
-                dtype=torch.long,
-            )
-        else:
-            feature_lens = feature_lens.to(
-                device=input_features.device, dtype=torch.long
-            )
-
-        chunk_frames = int(self.chunk_frames)
-        chunk_num = torch.ceil(
-            feature_lens.to(torch.float32) / float(chunk_frames)
-        ).long()
-        chunk_lengths = torch.full(
-            (int(chunk_num.sum().item()),),
-            chunk_frames,
-            dtype=torch.long,
-            device=feature_lens.device,
-        )
-        tail_chunk_index = F.pad(chunk_num, (1, 0), value=-1).cumsum(0)[1:]
-        chunk_lengths[tail_chunk_index] = feature_lens % chunk_frames
-        chunk_lengths[chunk_lengths == 0] = chunk_frames
-
-        chunk_list = input_features.T.split(chunk_lengths.tolist(), dim=0)
-        padded_feature = nn.utils.rnn.pad_sequence(
-            chunk_list, batch_first=True
-        ).transpose(1, 2)
-
-        feature_lens_after_cnn = self._compute_downsampled_length(chunk_lengths)
-        t_down_max = (
-            int(feature_lens_after_cnn.max().item())
-            if feature_lens_after_cnn.numel() > 0
-            else 0
-        )
-        padded_mask_after_cnn = nn.utils.rnn.pad_sequence(
-            [
-                torch.ones(int(L.item()), dtype=torch.bool, device=padded_feature.device)
-                for L in feature_lens_after_cnn
-            ],
-            batch_first=True,
-        )
-        if padded_mask_after_cnn.shape[1] < t_down_max:
-            padded_mask_after_cnn = F.pad(
-                padded_mask_after_cnn,
-                (0, t_down_max - padded_mask_after_cnn.shape[1]),
-                value=False,
-            )
-
-        num_deepstack = len(self.deepstack_encoder_layer_indexes)
-        padded_embeds: List[torch.Tensor] = []
-        deepstack_padded_embeds: List[List[torch.Tensor]] = [
-            [] for _ in range(num_deepstack)
-        ]
-        for feat_chunk, len_chunk in zip(
-            padded_feature.split(self.conv_chunksize, dim=0),
-            chunk_lengths.split(self.conv_chunksize, dim=0),
-        ):
-            out, deepstack_outs = self._encode_chunk_batch(feat_chunk, len_chunk)
-            if out.shape[1] < t_down_max:
-                out = F.pad(out, (0, 0, 0, t_down_max - out.shape[1]))
-            padded_embeds.append(out)
-            if output_deepstack_hidden_states and num_deepstack > 0:
-                if len(deepstack_outs) != num_deepstack:
-                    raise RuntimeError(
-                        "Deepstack output count does not match configured layer indexes."
-                    )
-                for capture_idx, ds in enumerate(deepstack_outs):
-                    if ds.shape[1] < t_down_max:
-                        ds = F.pad(ds, (0, 0, 0, t_down_max - ds.shape[1]))
-                    deepstack_padded_embeds[capture_idx].append(ds)
-
-        if padded_embeds:
-            padded_embed = torch.cat(padded_embeds, dim=0)
-        else:
-            padded_embed = torch.empty(
-                (0, t_down_max, self.config.output_dim),
-                device=padded_feature.device,
-            )
-
-        valid_tokens = padded_embed[padded_mask_after_cnn]  # [N_valid, D]
-        last_hidden_state = valid_tokens.unsqueeze(0)  # [1, N_valid, D]
-
-        deepstack_states: Optional[Tuple[torch.Tensor, ...]] = None
-        if output_deepstack_hidden_states and num_deepstack > 0:
-            collected: List[torch.Tensor] = []
-            for chunks_list in deepstack_padded_embeds:
-                if chunks_list:
-                    ds = torch.cat(chunks_list, dim=0)
-                    collected.append(ds[padded_mask_after_cnn].unsqueeze(0))
-                else:
-                    collected.append(
-                        torch.empty(
-                            (1, 0, self.config.output_dim),
-                            device=padded_feature.device,
-                            dtype=padded_embed.dtype,
-                        )
-                    )
-            deepstack_states = tuple(collected)
-
-        return BaseModelOutputWithPast(
-            last_hidden_state=last_hidden_state,
-            hidden_states=deepstack_states,
-        )
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.layers(x)
 
 
-class GatedMLP(nn.Module):
-    def __init__(self, input_size, hidden_size, output_size):
-        super().__init__()
-        self.gate_proj = nn.Linear(input_size, hidden_size, bias=False)
-        self.up_proj = nn.Linear(input_size, hidden_size, bias=False)
-        self.down_proj = nn.Linear(hidden_size, output_size, bias=False)
-        self.act_fn = nn.SiLU()
-
-    def forward(self, x):
-        return self.down_proj(self.act_fn(self.gate_proj(x)) * self.up_proj(x))
-
-
-@auto_docstring
-class MossAudioPreTrainedModel(PreTrainedModel):
-    config_class = MossAudioConfig
-    config: MossAudioConfig
-    base_model_prefix = ""
+class MossTranscribeDiarizePreTrainedModel(PreTrainedModel):
+    config_class = MossTranscribeDiarizeConfig
+    base_model_prefix = "model"
+    input_modalities = ("audio", "text")
+    _no_split_modules = ["Qwen3DecoderLayer", "WhisperEncoderLayer"]
+    _skip_keys_device_placement = "past_key_values"
     supports_gradient_checkpointing = True
-    _no_split_modules = ["Qwen3DecoderLayer"]
-    _skip_keys_device_placement = ["past_key_values"]
-    _supports_flash_attn = True
     _supports_sdpa = True
-    _supports_flex_attn = True
-
-    _can_compile_fullgraph = False
     _supports_attention_backend = True
-    _can_record_outputs = {"hidden_states": Qwen3DecoderLayer}
+    _supports_flash_attn = True
 
 
-class MossAudioModel(MossAudioPreTrainedModel, GenerationMixin):
-    config_class = MossAudioConfig
-    _tied_weights_keys: List[str] = []
+class MossTranscribeDiarizeModel(MossTranscribeDiarizePreTrainedModel):
+    base_model_prefix = "model"
 
-    def __init__(self, config: MossAudioConfig):
+    """Single-stream multimodal backbone: Whisper-Medium encoder + Qwen3-0.6B.
+
+    Audio features are injected into text embeddings via ``masked_scatter`` at
+    positions marked by ``audio_token_id`` in ``input_ids``.
+    """
+
+    def __init__(self, config: MossTranscribeDiarizeConfig):
         super().__init__(config)
 
-        self.audio_encoder = MossAudioEncoder(config.audio_config)
-        self.language_model = Qwen3Model(config.language_config)
-
-        self.audio_adapter = GatedMLP(
-            input_size=config.audio_config.output_dim,
-            hidden_size=config.adapter_hidden_size,
-            output_size=config.language_config.hidden_size,
+        self.language_model: nn.Module = Qwen3Model(config.text_config)
+        self.whisper_encoder: nn.Module = WhisperEncoder(config.audio_config)
+        self.vq_adaptor: VQAdaptor = VQAdaptor(
+            input_dim=config.adaptor_input_dim,
+            hidden_size=config.text_config.hidden_size,
+            norm_eps=config.text_config.rms_norm_eps,
         )
-
-        deepstack_k = len(getattr(config.audio_config, "deepstack_encoder_layer_indexes", []) or [])
-        if config.deepstack_num_inject_layers is not None:
-            deepstack_k = min(deepstack_k, int(config.deepstack_num_inject_layers))
-        self.deepstack_audio_merger_list = nn.ModuleList(
-            [
-                GatedMLP(
-                    input_size=config.audio_config.output_dim,
-                    hidden_size=config.adapter_hidden_size,
-                    output_size=config.language_config.hidden_size,
-                )
-                for _ in range(deepstack_k)
-            ]
-        )
-
-        self.vocab_size = config.language_config.vocab_size
-        self.lm_head = nn.Linear(config.language_config.hidden_size, self.vocab_size, bias=False)
         self.post_init()
 
     def get_input_embeddings(self):
-        return self.language_model.get_input_embeddings()
+        return self.language_model.embed_tokens
 
     def set_input_embeddings(self, value):
-        self.language_model.set_input_embeddings(value)
+        self.language_model.embed_tokens = value
+
+    # ---- 4x time merge ---------------------------------------------------
+
+    def time_merge(self, features: torch.Tensor) -> torch.Tensor:
+        """``(B, T, D) -> (B, T//M, D*M)`` where M is ``audio_merge_size``."""
+        B, T, D = features.shape
+        merge_size = int(self.config.audio_merge_size)
+        T_trim = (T // merge_size) * merge_size
+        return features[:, :T_trim, :].reshape(B, T_trim // merge_size, D * merge_size)
+
+    # ---- audio feature extraction -----------------------------------------
+
+    def get_audio_features(
+        self,
+        input_features: torch.Tensor,
+        audio_feature_lengths: torch.LongTensor,
+        audio_chunk_mapping: Optional[torch.LongTensor] = None,
+    ) -> list[torch.Tensor]:
+        """Whisper encoder -> 4x time merge -> VQAdaptor.
+
+        Returns list of ``(1, N_tokens, hidden_size)`` tensors.
+        """
+        if input_features is None:
+            raise ValueError("input_features must be provided for audio feature extraction.")
+        if audio_feature_lengths is None:
+            raise ValueError("audio_feature_lengths must be provided with input_features.")
+
+        device = next(self.whisper_encoder.parameters()).device
+        encoder_dtype = next(self.whisper_encoder.parameters()).dtype
+        input_features = input_features.to(device=device, dtype=encoder_dtype)
+        audio_feature_lengths = audio_feature_lengths.to(device=device)
+        if audio_feature_lengths.numel() != input_features.shape[0]:
+            raise ValueError(
+                "audio_feature_lengths must contain one length per input_features chunk: "
+                f"got {audio_feature_lengths.numel()} lengths for {input_features.shape[0]} chunks."
+            )
+
+        whisper_features = self.whisper_encoder(input_features, return_dict=True).last_hidden_state
+
+        chunk_mapping = (
+            audio_chunk_mapping.to(device=device)
+            if audio_chunk_mapping is not None
+            else torch.zeros(input_features.shape[0], dtype=torch.long, device=device)
+        )
+        if chunk_mapping.numel() != input_features.shape[0]:
+            raise ValueError(
+                "audio_chunk_mapping must contain one sample index per input_features chunk: "
+                f"got {chunk_mapping.numel()} indices for {input_features.shape[0]} chunks."
+            )
+
+        num_audios = int(chunk_mapping.max().item()) + 1 if chunk_mapping.numel() else 0
+        per_audio_chunks = [[] for _ in range(num_audios)]
+        for chunk_idx, token_len in enumerate(audio_feature_lengths.tolist()):
+            sample_idx = int(chunk_mapping[chunk_idx].item())
+            per_audio_chunks[sample_idx].append(
+                whisper_features[chunk_idx : chunk_idx + 1, : int(token_len) * 4]
+            )
+
+        adapted = []
+        for parts in per_audio_chunks:
+            feat = torch.cat(parts, dim=1)
+            feat = feat.to(self.dtype)
+            merged = self.time_merge(feat)
+            adapted.append(self.vq_adaptor(merged))
+        return adapted
+
+    # ---- inject audio into text embeddings --------------------------------
+
+    def get_placeholder_mask(
+        self,
+        input_ids: Optional[torch.LongTensor],
+        inputs_embeds: torch.FloatTensor,
+        audio_features: torch.Tensor,
+    ) -> torch.BoolTensor:
+        """Return the expanded audio placeholder mask and validate feature count."""
+        if input_ids is None:
+            special_audio_mask = inputs_embeds == self.get_input_embeddings()(
+                torch.tensor(self.config.audio_token_id, dtype=torch.long, device=inputs_embeds.device)
+            )
+            special_audio_mask = special_audio_mask.all(-1)
+        else:
+            special_audio_mask = input_ids.to(device=inputs_embeds.device) == self.config.audio_token_id
+
+        if special_audio_mask.shape != inputs_embeds.shape[:2]:
+            raise ValueError(
+                "input_ids shape must match the first two dimensions of inputs_embeds: "
+                f"got {tuple(special_audio_mask.shape)} and {tuple(inputs_embeds.shape[:2])}."
+            )
+
+        n_audio_tokens = special_audio_mask.sum()
+        special_audio_mask = special_audio_mask.unsqueeze(-1).expand_as(inputs_embeds).to(inputs_embeds.device)
+        torch_compilable_check(
+            inputs_embeds[special_audio_mask].numel() == audio_features.numel(),
+            (
+                f"Audio features and audio tokens do not match: "
+                f"tokens: {n_audio_tokens}, features {audio_features.shape[0]}"
+            ),
+        )
+        return special_audio_mask
+
+    def inject_audio_features(
+        self,
+        input_ids,
+        inputs_embeds,
+        input_features,
+        audio_feature_lengths,
+        audio_chunk_mapping,
+    ):
+        """Replace audio placeholder positions with projected audio features."""
+        if input_features is None:
+            return inputs_embeds
+        audio_features = self.get_audio_features(
+            input_features=input_features,
+            audio_feature_lengths=audio_feature_lengths,
+            audio_chunk_mapping=audio_chunk_mapping,
+        )
+        audio_embeds = torch.cat([f.squeeze(0) for f in audio_features], dim=0)
+        audio_embeds = audio_embeds.to(inputs_embeds.device, inputs_embeds.dtype)
+        audio_mask = self.get_placeholder_mask(input_ids, inputs_embeds, audio_embeds)
+        return inputs_embeds.masked_scatter(audio_mask, audio_embeds)
+
+    # ---- forward ----------------------------------------------------------
+
+    def forward(
+        self,
+        input_ids: Optional[torch.LongTensor] = None,
+        attention_mask: Optional[torch.Tensor] = None,
+        position_ids: Optional[torch.LongTensor] = None,
+        past_key_values=None,
+        inputs_embeds: Optional[torch.FloatTensor] = None,
+        use_cache: Optional[bool] = None,
+        output_attentions: Optional[bool] = None,
+        output_hidden_states: Optional[bool] = None,
+        return_dict: Optional[bool] = None,
+        input_features: Optional[torch.FloatTensor] = None,
+        audio_feature_lengths: Optional[torch.LongTensor] = None,
+        audio_chunk_mapping: Optional[torch.LongTensor] = None,
+        **kwargs,
+    ):
+        return_dict = True if return_dict is None else return_dict
+        if input_ids is None and inputs_embeds is None:
+            raise ValueError("You must specify one of input_ids or inputs_embeds.")
+        if input_ids is not None and inputs_embeds is not None:
+            raise ValueError("You must specify only one of input_ids or inputs_embeds.")
+
+        if inputs_embeds is None:
+            inputs_embeds = self.get_input_embeddings()(input_ids)
+        inputs_embeds = self.inject_audio_features(
+            input_ids=input_ids,
+            inputs_embeds=inputs_embeds,
+            input_features=input_features,
+            audio_feature_lengths=audio_feature_lengths,
+            audio_chunk_mapping=audio_chunk_mapping,
+        )
+        if output_attentions is not None:
+            kwargs["output_attentions"] = output_attentions
+        if output_hidden_states is not None:
+            kwargs["output_hidden_states"] = output_hidden_states
+
+        outputs = self.language_model(
+            input_ids=None, attention_mask=attention_mask, position_ids=position_ids,
+            past_key_values=past_key_values, inputs_embeds=inputs_embeds,
+            use_cache=use_cache, **kwargs,
+        )
+        if not return_dict:
+            return outputs.to_tuple()
+        return outputs
+
+
+class MossTranscribeDiarizeForConditionalGeneration(MossTranscribeDiarizePreTrainedModel, GenerationMixin):
+    _tied_weights_keys = {"lm_head.weight": "model.language_model.embed_tokens.weight"}
+
+    def __init__(self, config: MossTranscribeDiarizeConfig):
+        super().__init__(config)
+        self.model = MossTranscribeDiarizeModel(config)
+        self.vocab_size = config.text_config.vocab_size
+        self.lm_head = nn.Linear(config.text_config.hidden_size, config.text_config.vocab_size, bias=False)
+        self.post_init()
+
+    def get_input_embeddings(self):
+        return self.model.get_input_embeddings()
+
+    def set_input_embeddings(self, value):
+        self.model.set_input_embeddings(value)
 
     def get_output_embeddings(self):
         return self.lm_head
@@ -376,172 +273,77 @@ class MossAudioModel(MossAudioPreTrainedModel, GenerationMixin):
     def set_output_embeddings(self, new_embeddings):
         self.lm_head = new_embeddings
 
-    def get_audio_features(self, input_features, feature_lens):
-        audio_outputs = self.audio_encoder(
+    def get_audio_features(
+        self,
+        input_features: torch.Tensor,
+        audio_feature_lengths: torch.LongTensor,
+        audio_chunk_mapping: Optional[torch.LongTensor] = None,
+    ) -> list[torch.Tensor]:
+        return self.model.get_audio_features(
             input_features=input_features,
-            feature_lens=feature_lens,
-            output_deepstack_hidden_states=True,
+            audio_feature_lengths=audio_feature_lengths,
+            audio_chunk_mapping=audio_chunk_mapping,
         )
-        deepstack = list(audio_outputs.hidden_states) if audio_outputs.hidden_states is not None else None
-        return audio_outputs.last_hidden_state, deepstack
-
-    def _apply_deepstack_to_hidden_states(
-        self,
-        hidden_states: torch.Tensor,
-        audio_input_mask: torch.Tensor,
-        deepstack_embeds: torch.Tensor,
-    ) -> torch.Tensor:
-        audio_input_mask = audio_input_mask.to(hidden_states.device)
-        deepstack_embeds = deepstack_embeds.to(hidden_states.device, hidden_states.dtype)
-        flat = deepstack_embeds.reshape(-1, deepstack_embeds.shape[-1])
-        hs = hidden_states.clone()
-        hs[audio_input_mask] = hs[audio_input_mask] + flat
-        return hs
-
-    def _register_llm_deepstack_hooks(
-        self,
-        audio_input_mask: torch.Tensor,
-        deepstack_audio_embeds: List[torch.Tensor],
-    ):
-        if deepstack_audio_embeds is None or len(deepstack_audio_embeds) == 0:
-            return []
-
-        layers = getattr(self.language_model, "layers", None)
-        if layers is None:
-            raise RuntimeError("Qwen3Model does not expose `.layers`; cannot register DeepStack hooks.")
-
-        num_inject = len(deepstack_audio_embeds)
-        handles = []
-
-        for layer_idx, layer in enumerate(layers):
-            if layer_idx >= num_inject:
-                break
-
-            def _make_llm_hook(k: int):
-                def _hook(_module, _inputs, _output):
-                    if isinstance(_output, (tuple, list)):
-                        hs = _output[0]
-                        new_hs = self._apply_deepstack_to_hidden_states(
-                            hs, audio_input_mask, deepstack_audio_embeds[k]
-                        )
-                        return (new_hs,) + tuple(_output[1:])
-                    else:
-                        return self._apply_deepstack_to_hidden_states(
-                            _output, audio_input_mask, deepstack_audio_embeds[k]
-                        )
-
-                return _hook
-
-            handles.append(layer.register_forward_hook(_make_llm_hook(layer_idx)))
-
-        return handles
 
     def forward(
         self,
-        input_ids: torch.LongTensor = None,
+        input_ids: Optional[torch.LongTensor] = None,
         attention_mask: Optional[torch.Tensor] = None,
         position_ids: Optional[torch.LongTensor] = None,
-        past_key_values: Optional[List[torch.FloatTensor]] = None,
+        past_key_values=None,
         inputs_embeds: Optional[torch.FloatTensor] = None,
         labels: Optional[torch.LongTensor] = None,
         use_cache: Optional[bool] = None,
         output_attentions: Optional[bool] = None,
         output_hidden_states: Optional[bool] = None,
         return_dict: Optional[bool] = None,
-        audio_data: Optional[torch.FloatTensor] = None,
-        audio_data_seqlens: Optional[torch.Tensor] = None,
-        audio_input_mask: Optional[torch.Tensor] = None,
-        cache_position: Optional[torch.LongTensor] = None,
-        **kwargs: Any,
-    ) -> Union[Tuple, CausalLMOutputWithPast]:
-        output_attentions = output_attentions if output_attentions is not None else self.config.output_attentions
-        output_hidden_states = (
-            output_hidden_states if output_hidden_states is not None else self.config.output_hidden_states
+        input_features: Optional[torch.FloatTensor] = None,
+        audio_feature_lengths: Optional[torch.LongTensor] = None,
+        audio_chunk_mapping: Optional[torch.LongTensor] = None,
+        logits_to_keep: int | torch.Tensor = 0,
+        **kwargs,
+    ):
+        return_dict = True if return_dict is None else return_dict
+        outputs = self.model(
+            input_ids=input_ids,
+            attention_mask=attention_mask,
+            position_ids=position_ids,
+            past_key_values=past_key_values,
+            inputs_embeds=inputs_embeds,
+            use_cache=use_cache,
+            output_attentions=output_attentions,
+            output_hidden_states=output_hidden_states,
+            return_dict=True,
+            input_features=input_features,
+            audio_feature_lengths=audio_feature_lengths,
+            audio_chunk_mapping=audio_chunk_mapping,
+            **kwargs,
         )
-        return_dict = return_dict if return_dict is not None else self.config.use_return_dict
 
-        if inputs_embeds is None:
-            inputs_embeds = self.get_input_embeddings()(input_ids)
-
-        hook_handles = []
-        if audio_data is not None:
-            if audio_input_mask is None:
-                raise ValueError("audio_input_mask is required when audio_data is provided.")
-
-            audio_embeds, deepstack = self.get_audio_features(audio_data, audio_data_seqlens)
-            audio_embeds = self.audio_adapter(audio_embeds)
-
-            audio_token_count = int(audio_input_mask.to(torch.int32).sum().item())
-            if audio_token_count != int(audio_embeds.shape[1]):
-                raise ValueError(
-                    f"Audio token count mismatch: audio_input_mask has {audio_token_count} audio tokens, "
-                    f"but audio_embeds has length {int(audio_embeds.shape[1])}."
-                )
-
-            mask_expanded = audio_input_mask.unsqueeze(-1).expand_as(inputs_embeds)
-            inputs_embeds = inputs_embeds.clone()
-            inputs_embeds.masked_scatter_(mask_expanded, audio_embeds)
-
-            if deepstack is not None and len(self.deepstack_audio_merger_list) > 0:
-                deepstack_audio_embeds = []
-                for i, x in enumerate(deepstack[: len(self.deepstack_audio_merger_list)]):
-                    ds = self.deepstack_audio_merger_list[i](x)
-                    if int(ds.shape[1]) != audio_token_count:
-                        raise ValueError(
-                            f"DeepStack audio seq_len mismatch at index {i}: "
-                            f"expected {audio_token_count}, got {int(ds.shape[1])}."
-                        )
-                    deepstack_audio_embeds.append(ds)
-
-                try:
-                    hook_handles = self._register_llm_deepstack_hooks(audio_input_mask, deepstack_audio_embeds)
-                except Exception:
-                    for h in hook_handles:
-                        h.remove()
-                    raise
-
-        try:
-            outputs = self.language_model(
-                input_ids=None,
-                attention_mask=attention_mask,
-                position_ids=position_ids,
-                past_key_values=past_key_values,
-                inputs_embeds=inputs_embeds,
-                use_cache=use_cache,
-                output_attentions=output_attentions,
-                output_hidden_states=output_hidden_states,
-                return_dict=return_dict,
-                cache_position=cache_position,
-                **kwargs,
-            )
-        finally:
-            for h in hook_handles:
-                h.remove()
-
-        hidden_states = outputs[0]
-        logits = self.lm_head(hidden_states)
+        hidden_states = outputs.last_hidden_state
+        slice_indices = slice(-logits_to_keep, None) if isinstance(logits_to_keep, int) else logits_to_keep
+        logits = self.lm_head(hidden_states[:, slice_indices, :])
 
         loss = None
         if labels is not None:
-            shift_logits = logits[..., :-1, :].contiguous()
-            shift_labels = labels[..., 1:].contiguous()
-            loss_fct = nn.CrossEntropyLoss(ignore_index=self.config.ignore_index)
-            shift_logits = shift_logits.view(-1, self.config.language_config.vocab_size)
-            shift_labels = shift_labels.view(-1)
-            shift_labels = shift_labels.to(shift_logits.device)
-            loss = loss_fct(shift_logits, shift_labels)
+            loss = self.loss_function(
+                logits=logits,
+                labels=labels,
+                vocab_size=self.config.text_config.vocab_size,
+                **kwargs,
+            )
 
         if not return_dict:
             output = (logits,) + outputs[1:]
-            return ((loss,) + output) if loss is not None else output
-
+            return (loss,) + output if loss is not None else output
         return CausalLMOutputWithPast(
-            loss=loss,
-            logits=logits,
+            loss=loss, logits=logits,
             past_key_values=outputs.past_key_values,
             hidden_states=outputs.hidden_states,
             attentions=outputs.attentions,
         )
+
+    # ---- generation support -----------------------------------------------
 
     def prepare_inputs_for_generation(
         self,
@@ -549,44 +351,21 @@ class MossAudioModel(MossAudioPreTrainedModel, GenerationMixin):
         past_key_values=None,
         attention_mask=None,
         inputs_embeds=None,
-        cache_position=None,
+        input_features=None,
+        audio_feature_lengths=None,
+        audio_chunk_mapping=None,
+        is_first_iteration=False,
+        use_cache=True,
         **kwargs,
     ):
-        position_ids = kwargs.get("position_ids", None)
-        if cache_position is not None and cache_position[0] > 0:
-            input_ids = input_ids[:, -1:]
-            if position_ids is not None:
-                position_ids = position_ids[:, -1:]
-            audio_data = None
-            audio_input_mask = None
-            audio_data_seqlens = None
-        else:
-            audio_data = kwargs.get("audio_data", None)
-            audio_input_mask = kwargs.get("audio_input_mask", None)
-            audio_data_seqlens = kwargs.get("audio_data_seqlens", None)
-
-        if inputs_embeds is not None and past_key_values is None:
-            model_inputs = {"inputs_embeds": inputs_embeds}
-        else:
-            model_inputs = {"input_ids": input_ids}
-
-        model_inputs.update(
-            {
-                "past_key_values": past_key_values,
-                "use_cache": kwargs.get("use_cache"),
-                "attention_mask": attention_mask,
-                "position_ids": position_ids,
-                "audio_data": audio_data,
-                "audio_input_mask": audio_input_mask,
-                "audio_data_seqlens": audio_data_seqlens,
-            }
+        model_inputs = super().prepare_inputs_for_generation(
+            input_ids,
+            past_key_values=past_key_values,
+            attention_mask=attention_mask, inputs_embeds=inputs_embeds,
+            is_first_iteration=is_first_iteration, use_cache=use_cache, **kwargs,
         )
-
+        if input_features is not None and (is_first_iteration or not use_cache):
+            model_inputs["input_features"] = input_features
+            model_inputs["audio_feature_lengths"] = audio_feature_lengths
+            model_inputs["audio_chunk_mapping"] = audio_chunk_mapping
         return model_inputs
-
-
-__all__ = [
-    "MossAudioEncoderConfig",
-    "MossAudioConfig",
-    "MossAudioModel",
-]
