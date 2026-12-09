@@ -111,17 +111,14 @@ class Transcriber:
                      + "".join(f"；⚠ {j['label']} {j['fail']}" for j in group if j["fail"]))
         return batch
 
-    def transcribe(self, read, segments: list[tuple[float, float]], budget_gib: float) -> list[Utterance]:
-        """read(start, end) 讀出音訊。每輪：全部以 rp 1.0 跑 → 失敗的以 rp 1.05 重跑 → 還失敗就切半進下一輪。"""
+    def transcribe(self, read, segments: list[tuple[float, float]], parallel: int) -> list[Utterance]:
+        """read(start, end) 讀出音訊；parallel 是一次並行幾段（切半後的短段沿用同一個數字）。每輪：全部以 rp 1.0 跑 → 失敗的以 rp 1.05 重跑 → 還失敗就切半進下一輪。"""
         from .audio import fmt_time
         self.total, self.done = sum(e - s for s, e in segments), 0.0
         jobs = [dict(start=s, end=e, depth=0, label=f"{fmt_time(s)}–{fmt_time(e)}") for s, e in segments]
         finished = []
         while jobs:
-            longest = max(j["end"] - j["start"] for j in jobs)
-            batch = self.mem.batch_size(longest, budget_gib)
-            if batch == 0:
-                raise SystemExit(f"顯存不足：{budget_gib:.1f} GiB 放不下一段 {longest:.0f} 秒的音訊，請用 -m 選更短的段落")
+            batch = parallel
             for j in jobs:
                 j["audio"] = read(j["start"], j["end"])
             batch = self._run_batches(jobs, batch, REPETITION_PENALTY)

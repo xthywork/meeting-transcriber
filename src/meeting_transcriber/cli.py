@@ -18,6 +18,7 @@ SHORT_HELP = f"""用法：mtr [選項] 錄音檔
 
   -m 模式      每段長度：{' / '.join(f'{k}（{v} 分）' for k, v in MODES.items())}，或分鐘數；不指定依顯存自動選
   -v GB        顯存用量上限；不指定以總顯存 {VRAM_SHARE:.0%} 推算
+  -p 段數      一次並行幾段；不指定依顯存推算
   -o 檔案      逐字稿存檔位置（預設 <檔名>_transcript.md）
   -h           顯示這份簡短說明
   -help        顯示詳細說明
@@ -53,13 +54,15 @@ def build_parser() -> argparse.ArgumentParser:
   可用顯存：有 -v 就用 -v（且跑的時候不會超過）；沒有就用顯卡總顯存 × {VRAM_SHARE:.0%}。
   每段用量以最長片段（段長 + {TOLERANCE} 秒）算：KV cache + 預填暫存。
   沒有 -m 時，從 high 往下選第一個一次能並行至少 {AUTO_MIN_BATCH} 段的。
+  有 -p 時就一次跑這麼多段：放不下就報錯並告訴你最多幾段；沒有 -m 時改選放得下 -p 段的最長段長。
 
 設定優先順序：指令參數 > 環境變數 > 目前資料夾的 .env > 專案資料夾的 .env > 預設值。
 
 範例：
   mtr 會議.m4a
   mtr -m fast 會議.m4a
-  mtr -m 7 -v 10 會議.m4a -o 逐字稿.md""")
+  mtr -m 7 -v 10 會議.m4a -o 逐字稿.md
+  mtr -m low -p 4 會議.m4a""")
     ap.add_argument("audio", type=Path, help="錄音檔（ffmpeg 能讀的格式都可以）")
     ap.add_argument("-o", "--output", type=Path, metavar="檔案",
                     help="逐字稿存檔位置（預設：錄音檔旁邊的 <檔名>_transcript.md）")
@@ -84,16 +87,20 @@ def format_transcript(utterances, names) -> str:
 
 
 def choose_segment(cfg, mem, budget: float) -> tuple[float, int, str]:
-    from .memory import OUTPUT_TOKENS_PER_SECOND
     """回傳 (每段秒數, 一次並行幾段, 說明)。"""
+    from .memory import OUTPUT_TOKENS_PER_SECOND
+    too_many = (f"可調高 -v（目前以 {budget:.1f} GiB 推算）、減少 -p，或用 -m 選更短的段落")
     if cfg.minutes is None:
+        need = cfg.parallel or AUTO_MIN_BATCH
         for name, minutes in MODES.items():
             batch = mem.batch_size(minutes * 60 + TOLERANCE, budget)
-            if batch >= AUTO_MIN_BATCH:
-                return minutes * 60, batch, f"依顯存自動選 {name}"
+            if batch >= need:
+                return minutes * 60, cfg.parallel or batch, f"依顯存自動選 {name}"
         minutes = min(MODES.values())
         name = next(k for k, v in MODES.items() if v == minutes)
         batch = mem.batch_size(minutes * 60 + TOLERANCE, budget)
+        if cfg.parallel:
+            sys.exit(f"顯存不足：{budget:.1f} GiB 連每段 {minutes} 分鐘都只能一次跑 {batch} 段，放不下 -p {cfg.parallel}；{too_many}")
         if batch == 0:
             sys.exit(f"顯存不足：{budget:.1f} GiB 連一段 {minutes} 分鐘都放不下（最長可放 {mem.max_seconds(budget) / 60:.1f} 分鐘，"
                      "可用 -m 指定更短的分鐘數）")
@@ -107,10 +114,12 @@ def choose_segment(cfg, mem, budget: float) -> tuple[float, int, str]:
     batch = mem.batch_size(longest, budget)
     if batch == 0:
         sys.exit(f"顯存不足：{budget:.1f} GiB 放不下一段 {cfg.minutes:g} 分鐘（最長可放 {mem.max_seconds(budget) / 60:.1f} 分鐘）")
+    if cfg.parallel and cfg.parallel > batch:
+        sys.exit(f"顯存不足：每段 {cfg.minutes:g} 分鐘時，{budget:.1f} GiB 最多一次跑 {batch} 段，放不下 -p {cfg.parallel}；{too_many}")
     if cfg.minutes > VERIFIED_MINUTES:
         log(f"⚠ 每段 {cfg.minutes:g} 分鐘超過實測過的 {VERIFIED_MINUTES} 分鐘，模型可能提早結束、漏掉後段")
     name = next((k for k, v in MODES.items() if v == cfg.minutes), None)
-    return seconds, batch, (f"指定 {name}" if name else "指定分鐘數")
+    return seconds, cfg.parallel or batch, (f"指定 {name}" if name else "指定分鐘數")
 
 
 def main():
@@ -166,7 +175,7 @@ def main():
         sys.exit("顯存不足，放不下模型：請調高 -v 或關掉其他用顯卡的程式")
     try:
         utterances = transcriber.transcribe(lambda s, e: read_segment(args.audio, s, e),
-                                            list(zip(cuts, cuts[1:])), budget)
+                                            list(zip(cuts, cuts[1:])), batch)
         peak = torch.cuda.max_memory_allocated() / GIB
     except torch.cuda.OutOfMemoryError:
         sys.exit("顯存不足：請關掉其他用顯卡的程式、調高 -v，或用 -m 選更短的段落")

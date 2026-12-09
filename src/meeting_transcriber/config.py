@@ -21,6 +21,7 @@ VRAM_SHARE = 0.8        # 沒指定 -v 時，以顯卡總顯存的 80% 推算
 class Settings:
     minutes: float | None       # None = 依顯存自動選
     max_vram_gb: float | None   # None = 顯卡總顯存 × 80%
+    parallel: int | None        # None = 依顯存推算
     min_silence: float
     weights_dir: Path
 
@@ -40,6 +41,12 @@ def _number(raw: str, name: str, lo: float, hi: float) -> float:
     return value
 
 
+def _integer(raw: str, name: str) -> int:
+    if not raw.isdigit() or int(raw) < 1:
+        raise SystemExit(f"{name}={raw!r} 要是正整數")
+    return int(raw)
+
+
 def parse_mode(raw: str, name: str) -> float:
     if raw in MODES:
         return MODES[raw]
@@ -57,6 +64,9 @@ def add_arguments(ap: argparse.ArgumentParser):
     ap.add_argument("-v", "--max-vram", metavar="GB",
                     help="顯存用量上限（GB）：跑的時候不會超過，並以剛好用滿來推算一次跑幾段。"
                          f"不指定就以顯卡總顯存的 {VRAM_SHARE * 100:.0f}%% 推算。環境變數 MTR_MAX_VRAM_GB")
+    ap.add_argument("-p", "--parallel", metavar="段數",
+                    help="一次並行幾段（不指定就依顯存推算）。顯存放不下會直接報錯並告訴你最多幾段；"
+                         "沒有 -m 時改選放得下這麼多段的最長段長。環境變數 MTR_PARALLEL")
     ap.add_argument("--min-silence", metavar="秒", help="停多久才算停頓（預設 0.5）。環境變數 MTR_MIN_SILENCE")
     ap.add_argument("--weights-dir", metavar="DIR", help="模型權重資料夾。環境變數 MTR_WEIGHTS_DIR")
 
@@ -71,6 +81,7 @@ def load_settings(args: argparse.Namespace) -> Settings:
 
     mode_raw, mode_name = pick(args.mode, "-m", "MTR_MODE")
     vram_raw, vram_name = pick(args.max_vram, "-v", "MTR_MAX_VRAM_GB")
+    parallel_raw, parallel_name = pick(args.parallel, "-p", "MTR_PARALLEL")
     silence_raw, silence_name = pick(args.min_silence, "--min-silence", "MTR_MIN_SILENCE")
 
     if args.weights_dir or _env("MTR_WEIGHTS_DIR"):
@@ -83,6 +94,7 @@ def load_settings(args: argparse.Namespace) -> Settings:
     return Settings(
         minutes=parse_mode(mode_raw, mode_name) if mode_raw else None,
         max_vram_gb=_number(vram_raw, vram_name, 1, 1024) if vram_raw else None,
+        parallel=_integer(parallel_raw, parallel_name) if parallel_raw else None,
         min_silence=_number(silence_raw, silence_name, 0.1, 5) if silence_raw else 0.5,
         weights_dir=weights,
     )
