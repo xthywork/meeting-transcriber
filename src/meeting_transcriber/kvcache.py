@@ -1,14 +1,14 @@
-"""讓 Transformers 的 KV cache 原地寫入，不再每步整段複製。
+"""將 Transformers 的 KV cache 改為原地寫入，避免每一步整段複製。
 
-Transformers 預設的 DynamicLayer 每產生一個 token 就用 torch.cat 把整段 KV 複製一次，
-同時跑的段數越多、前文越長越慢，並行幾段就慢幾倍。改成一次配置好空間（CAPACITY = 輸入 + 最多輸出），
-之後原地寫入、回傳已使用部分的 view：仍能用 flash attention，並行多段時每一步的時間幾乎不變。
-實測（RTX 3060、每段 15 分鐘、一次 3 段）：每步 45.9 → 22.6 ms，總吞吐 65 → 133 token/秒。
+Transformers 預設的 DynamicLayer 每產生一個 token 就以 torch.cat 複製整段 KV，
+同時轉錄的段數越多、前文越長，速度下降越明顯。此處改為一次配置足夠空間（CAPACITY = 輸入 + 最多輸出），
+之後原地寫入並回傳已使用部分的 view；仍可使用 flash attention，多段同時轉錄時每一步的時間幾乎不變。
+在 RTX 3060（每段 15 分鐘、同時 3 段）上，每步由 45.9 ms 降至 22.6 ms，吞吐量由 65 提升至 133 token/秒。
 """
 import transformers
 from transformers.cache_utils import DynamicLayer
 
-CAPACITY = 0     # 每次 generate 前設定；0 表示不知道長度，就多留 1.5 倍
+CAPACITY = 0     # 每次 generate 前設定；0 表示長度未知，此時預留 1.5 倍
 
 
 def _update(self, key_states, value_states, *args, **kwargs):
@@ -33,8 +33,8 @@ def _update(self, key_states, value_states, *args, **kwargs):
 
 
 def install():
-    """替換 DynamicLayer.update；Transformers 介面不符時直接報錯，不默默變慢或算錯。"""
+    """替換 DynamicLayer.update；Transformers 介面不符時直接報錯，避免效能下降或結果錯誤。"""
     major = int(transformers.__version__.split(".")[0])
     if major != 5 or not all(hasattr(DynamicLayer, a) for a in ("lazy_initialization", "get_seq_length")):
-        raise RuntimeError(f"KV cache 修改只在 Transformers 5.x 驗證過（目前 {transformers.__version__}）")
+        raise RuntimeError(f"KV cache 修改僅支援 Transformers 5.x（目前為 {transformers.__version__}）")
     DynamicLayer.update = _update

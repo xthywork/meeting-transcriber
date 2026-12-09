@@ -5,24 +5,26 @@ from pathlib import Path
 
 import numpy as np
 
-SAMPLE_RATE = 16000          # 模型要求 16 kHz 單聲道
+SAMPLE_RATE = 16000           # 模型要求 16 kHz 單聲道
+FRAME = SAMPLE_RATE // 10     # 每 0.1 秒計算一次音量
+QUIET_PERCENTILE = 10         # 以錄音中最安靜的 10% 作為背景聲
+QUIET_MARGIN_DB = 2           # 音量在背景聲 + 2 dB 以內視為安靜
 
 
 def duration(src: Path) -> float:
-    out = subprocess.run(
+    """錄音長度（秒）；無法讀取時拋出 RuntimeError。"""
+    proc = subprocess.run(
         ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "json", str(src)],
-        check=True, capture_output=True, text=True,
-    ).stdout
-    return float(json.loads(out)["format"]["duration"])
-
-
-FRAME = SAMPLE_RATE // 10     # 每 0.1 秒算一次音量
-QUIET_PERCENTILE = 10         # 錄音中最安靜的 10% 當作「背景聲」
-QUIET_MARGIN_DB = 2           # 比背景聲大不超過 2 dB 就算安靜
+        capture_output=True, text=True,
+    )
+    try:
+        return float(json.loads(proc.stdout)["format"]["duration"])
+    except (KeyError, ValueError) as e:
+        raise RuntimeError(f"無法讀取錄音長度：{src}") from e
 
 
 def frame_levels(src: Path) -> np.ndarray:
-    """整份錄音每 0.1 秒的音量（dB），邊解碼邊算，不把整份音訊放進記憶體。"""
+    """整份錄音每 0.1 秒的音量（dB）。邊解碼邊計算，不需將整份音訊載入記憶體。"""
     proc = subprocess.Popen(
         ["ffmpeg", "-v", "error", "-i", str(src), "-ac", "1", "-ar", str(SAMPLE_RATE), "-f", "f32le", "-"],
         stdout=subprocess.PIPE,
@@ -31,13 +33,14 @@ def frame_levels(src: Path) -> np.ndarray:
     while raw := proc.stdout.read(chunk):
         x = np.frombuffer(raw[: len(raw) // (FRAME * 4) * FRAME * 4], dtype=np.float32).astype(np.float64)
         levels.append(10 * np.log10((x.reshape(-1, FRAME) ** 2).mean(1) + 1e-12))
-    proc.wait()
+    if proc.wait():
+        raise RuntimeError(f"ffmpeg 無法解碼：{src}")
     return np.concatenate(levels) if levels else np.zeros(0)
 
 
 def find_silences(src: Path, min_silence: float) -> tuple[float, list[tuple[float, float]]]:
-    """找出所有至少停 min_silence 秒的停頓，回傳 (門檻 dB, [(開始秒, 結束秒), ...])。
-    門檻取「最安靜的 10% 音量 + 2 dB」：背景安靜或吵雜的錄音，都以它自己的背景聲為準。"""
+    """找出所有長度至少 min_silence 秒的停頓，回傳 (門檻 dB, [(開始秒, 結束秒), ...])。
+    門檻為「最安靜 10% 的音量 + 2 dB」，依每份錄音本身的背景聲決定。"""
     db = frame_levels(src)
     if not len(db):
         return 0.0, []
@@ -48,10 +51,10 @@ def find_silences(src: Path, min_silence: float) -> tuple[float, list[tuple[floa
     return threshold, [(s / 10, e / 10) for s, e in zip(edges[::2], edges[1::2]) if e - s >= min_frames]
 
 
-def plan_cuts(total: float, silences, lo: float, hi: float, quietest=None, warn=print) -> list[float]:
-    """從頭開始，每段在 lo~hi 秒之間挑停頓最久的地方切；剩下不到 hi 秒就整段收尾。
-    範圍內沒有停頓時（例如背景比較吵的錄音），改切在範圍內音量最小的 0.5 秒（quietest(a, b) 回傳秒數）。
-    盡量讓最後一段至少留 lo/2 秒，避免收尾只剩幾秒的碎片。"""
+def plan_cuts(total: float, silences, lo: float, hi: float, quietest, warn=print) -> list[float]:
+    """從頭開始，每段切在 lo~hi 秒之間最長的停頓；剩餘長度在 hi 秒以內時作為最後一段。
+    範圍內沒有停頓時（例如持續有人說話），改切在範圍內音量最低的 0.5 秒（quietest(a, b) 回傳秒數）。
+    最後一段盡量保留至少 lo/2 秒，避免過短的結尾段。"""
     cuts = [0.0]
     while total - cuts[-1] > hi:
         start = cuts[-1]
@@ -59,19 +62,16 @@ def plan_cuts(total: float, silences, lo: float, hi: float, quietest=None, warn=
         cands = [c for c in cands if total - c[1] >= lo / 2] or cands
         if cands:
             cuts.append(max(cands)[1])
-        elif quietest:
-            cut = quietest(start + lo, max(start + lo, min(start + hi, total - lo / 2)))
-            warn(f"  {fmt_time(start)} 之後 {lo:.0f}~{hi:.0f} 秒內沒有停頓，改切在最安靜處 {fmt_time(cut)}")
-            cuts.append(cut)
         else:
-            warn(f"⚠ {fmt_time(start)} 之後 {lo:.0f}~{hi:.0f} 秒內沒有停頓，直接切在 {hi:.0f} 秒")
-            cuts.append(start + hi)
+            cut = quietest(start + lo, max(start + lo, min(start + hi, total - lo / 2)))
+            warn(f"  {fmt_time(start)} 之後 {lo:.0f}~{hi:.0f} 秒內沒有停頓，改切在音量最低處 {fmt_time(cut)}")
+            cuts.append(cut)
     cuts.append(total)
     return cuts
 
 
 def quietest_point(src: Path, a: float, b: float) -> float:
-    """在 a~b 秒之間找平均能量最低的 0.5 秒（每 0.1 秒試一次），回傳它的中點（秒）。"""
+    """在 a~b 秒之間找出平均能量最低的 0.5 秒（每 0.1 秒取樣一次），回傳其中點（秒）。"""
     if b - a <= 0.5:
         return (a + b) / 2
     audio = read_segment(src, a, b)

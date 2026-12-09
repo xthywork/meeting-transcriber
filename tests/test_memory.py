@@ -1,4 +1,4 @@
-"""顯存推算：數字要和 README 的表格一致（RTX 3060 12 GB，總顯存 11.6 GiB）。"""
+"""顯示記憶體估算：數字須與 README 的表格一致（RTX 3060 12 GB，總量 11.62 GB）。"""
 from types import SimpleNamespace
 
 import pytest

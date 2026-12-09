@@ -1,4 +1,4 @@
-"""找模型權重；沒有就從 Hugging Face 下載（固定版本，與驗證時相同）。"""
+"""尋找模型權重；不存在時從 Hugging Face 下載固定版本。"""
 import json
 from pathlib import Path
 
@@ -15,22 +15,32 @@ _SPEAKER_FILES = ["hyperparams.yaml", "embedding_model.ckpt", "mean_var_norm_emb
 def _asr_complete(d: Path) -> bool:
     if not all((d / f).exists() for f in _ASR_FILES):
         return False
-    shards = set(json.loads((d / "model.safetensors.index.json").read_text())["weight_map"].values())
+    try:
+        shards = set(json.loads((d / "model.safetensors.index.json").read_text())["weight_map"].values())
+    except (ValueError, KeyError):           # 索引檔損毀時重新下載
+        return False
     return all((d / s).exists() for s in shards)
 
 
 def ensure_weights(weights_dir: Path, log=print) -> tuple[Path, Path]:
     """回傳 (轉錄模型資料夾, 聲紋模型資料夾)。"""
     from huggingface_hub import snapshot_download
-    from huggingface_hub.utils import enable_progress_bars
+    from huggingface_hub.utils import disable_progress_bars
+    from transformers.utils.logging import disable_progress_bar
 
-    enable_progress_bars()          # 只有第一次下載會用到；中斷後重跑會從斷掉的地方接著下載
     asr = weights_dir / ASR_REPO.split("/")[-1]
-    if not _asr_complete(asr):
-        log(f"第一次使用，下載轉錄模型（約 1.8 GB）到 {asr}")
-        snapshot_download(ASR_REPO, revision=ASR_REVISION, local_dir=asr)
     speaker = weights_dir / SPEAKER_REPO.split("/")[-1]
+    downloads = []
+    if not _asr_complete(asr):
+        downloads.append((f"首次使用，下載轉錄模型（約 1.8 GB）至 {asr}", ASR_REPO, ASR_REVISION, asr))
     if not all((speaker / f).exists() for f in _SPEAKER_FILES):
-        log(f"下載聲紋模型（約 80 MB）到 {speaker}")
-        snapshot_download(SPEAKER_REPO, revision=SPEAKER_REVISION, local_dir=speaker)
+        downloads.append((f"下載聲紋模型（約 80 MB）至 {speaker}", SPEAKER_REPO, SPEAKER_REVISION, speaker))
+    for message, repo, revision, target in downloads:
+        log(message)
+        try:
+            snapshot_download(repo, revision=revision, local_dir=target)
+        except Exception as e:
+            raise SystemExit(f"模型下載失敗（{type(e).__name__}）：請檢查網路連線後重新執行，下載會從中斷處繼續") from e
+    disable_progress_bars()         # 下載時顯示進度；之後載入模型不顯示
+    disable_progress_bar()
     return asr, speaker

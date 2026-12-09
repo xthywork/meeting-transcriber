@@ -1,5 +1,5 @@
 # 來自 Hugging Face OpenMOSS-Team/MOSS-Transcribe-Diarize（Apache-2.0，revision 10304d9）的 modeling_moss_transcribe_diarize.py。
-# 唯一修改：import 路徑改成本套件內的相對路徑。
+# 唯一修改：import 路徑改為本套件內的相對路徑。
 """MossTranscribeDiarizeForConditionalGeneration: Whisper-Medium + VQAdaptor + Qwen3-0.6B.
 
 Architecture:

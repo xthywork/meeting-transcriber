@@ -1,4 +1,4 @@
-"""MOSS-Transcribe-Diarize 批次轉錄：同時跑多段，失敗的段落重跑或切半。"""
+"""MOSS-Transcribe-Diarize 批次轉錄：同時轉錄多段，失敗的段重新轉錄或切半。"""
 import gc
 import json
 import re
@@ -20,7 +20,7 @@ PROMPT = ("请将音频转写为文本，每一段需以起始时间戳和说话
           "正文为对应的语音内容，并在段末标注结束时间戳，以清晰标明该段语音范围。")
 REPETITION_PENALTY = 1.0
 RETRY_REPETITION_PENALTY = 1.05
-MAX_SPLIT_DEPTH = 2          # 重跑仍失敗就切半，最多切兩層（一段最短約 1/4）
+MAX_SPLIT_DEPTH = 2          # 重新轉錄仍失敗時切半，最多兩層（最短約為原段長的 1/4）
 _UTTERANCE = re.compile(r"\[([\d.]+)\]\[(S\d+)\](.*?)\[([\d.]+)\]", re.S)
 _REPEAT = re.compile(r"(\S{1,4}?)(?:[\s，,、。]*\1){9,}")      # 同一字/詞連續重複 10 次
 
@@ -65,7 +65,7 @@ class Transcriber:
 
     def _generate(self, audios: list[np.ndarray], penalty: float) -> list[tuple[str, bool]]:
         """同時轉錄多段，回傳每段 (原始輸出, 是否用完輸出上限)。
-        同批補靜音到一樣長，輸入長度相同就不需要 padding。"""
+        同批各段以靜音補齊至相同長度，使輸入長度一致、不需 padding。"""
         n = max(len(a) for a in audios)
         padded = [np.pad(a, (0, n - len(a))) for a in audios]
         inputs = self.processor(text=[self.prompt] * len(padded), audio=padded, return_tensors="pt").to("cuda")
@@ -89,7 +89,7 @@ class Transcriber:
         return results
 
     def _run_batches(self, jobs: list[dict], batch: int, penalty: float):
-        """jobs 依長度由長到短分批；顯存不足時該批砍半重來。結果寫回 job["text"]、job["fail"]。"""
+        """jobs 依長度由長到短分批；顯示記憶體不足時將該批減半後重試。結果寫入 job["text"]、job["fail"]。"""
         jobs = sorted(jobs, key=lambda j: j["end"] - j["start"], reverse=True)
         i = 0
         while i < len(jobs):
@@ -101,38 +101,38 @@ class Transcriber:
                 if batch == 1:
                     raise
                 batch = max(1, batch // 2)
-                self.log(f"  ⚠ 顯存不足，改成一次 {batch} 段")
+                self.log(f"  ⚠ 顯示記憶體不足，改為同時轉錄 {batch} 段")
                 continue
             for j, (text, hit_limit) in zip(group, outs):
                 j["text"], j["fail"] = text, failure_reason(text, hit_limit)
             i += len(group)
             self.done += sum(j["end"] - j["start"] for j in group if not j["fail"])
-            self.log(f"  {self.done / self.total:4.0%}  一次 {len(group)} 段完成"
+            self.log(f"  {self.done / self.total:4.0%}  完成 {len(group)} 段"
                      + "".join(f"；⚠ {j['label']} {j['fail']}" for j in group if j["fail"]))
         return batch
 
     def transcribe(self, read, segments: list[tuple[float, float]], parallel: int) -> list[Utterance]:
-        """read(start, end) 讀出音訊；parallel 是一次並行幾段（切半後的短段沿用同一個數字）。每輪：全部以 rp 1.0 跑 → 失敗的以 rp 1.05 重跑 → 還失敗就切半進下一輪。"""
+        """read(start, end) 讀取音訊；parallel 為同時轉錄的段數（切半後的段沿用同一數值）。
+        每一輪：全部以 repetition penalty 1.0 轉錄 → 失敗的以 1.05 重新轉錄 → 仍失敗則切半，進入下一輪。"""
         from .audio import fmt_time
         self.total, self.done = sum(e - s for s, e in segments), 0.0
         jobs = [dict(start=s, end=e, depth=0, label=f"{fmt_time(s)}–{fmt_time(e)}") for s, e in segments]
-        finished = []
+        finished, batch = [], parallel
         while jobs:
-            batch = parallel
             for j in jobs:
                 j["audio"] = read(j["start"], j["end"])
             batch = self._run_batches(jobs, batch, REPETITION_PENALTY)
             retry = [j for j in jobs if j["fail"]]
             if retry:
-                self.log(f"  {len(retry)} 段以 repetition penalty {RETRY_REPETITION_PENALTY} 重跑")
-                self._run_batches(retry, batch, RETRY_REPETITION_PENALTY)
+                self.log(f"  {len(retry)} 段以 repetition penalty {RETRY_REPETITION_PENALTY} 重新轉錄")
+                batch = self._run_batches(retry, batch, RETRY_REPETITION_PENALTY)
             next_jobs = []
             for j in jobs:
                 if not j["fail"]:
                     finished.append(j)
                 elif j["depth"] < MAX_SPLIT_DEPTH:
                     mid = j["start"] + quietest_split(j["audio"]) / SAMPLE_RATE
-                    self.log(f"  {j['label']} 重跑仍失敗，在 {fmt_time(mid)} 切半")
+                    self.log(f"  {j['label']} 重新轉錄仍失敗，在 {fmt_time(mid)} 切半")
                     for s, e in ((j["start"], mid), (mid, j["end"])):
                         next_jobs.append(dict(start=s, end=e, depth=j["depth"] + 1,
                                               label=f"{fmt_time(s)}–{fmt_time(e)}"))
@@ -148,12 +148,12 @@ class Transcriber:
             seg_len = j["end"] - j["start"]
             for a, spk, text, b in _UTTERANCE.findall(j["text"]):
                 a, b, text = float(a), float(b), text.strip()
-                if text and a < seg_len:          # 超過片段長度的是補上的靜音
+                if text and a < seg_len:          # 超過該段長度的部分為補齊用的靜音
                     utterances.append(Utterance(j["start"] + a, j["start"] + min(b, seg_len), n, spk, text))
         return utterances
 
     def close(self):
-        """卸載模型，釋放顯存。"""
+        """卸載模型，釋放顯示記憶體。"""
         del self.model
         gc.collect()
         torch.cuda.empty_cache()

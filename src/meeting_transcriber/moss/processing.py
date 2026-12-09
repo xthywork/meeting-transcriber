@@ -1,5 +1,5 @@
 # 來自 Hugging Face OpenMOSS-Team/MOSS-Transcribe-Diarize（Apache-2.0，revision 10304d9）的 processing_moss_transcribe_diarize.py。
-# 唯一修改：import 路徑改成本套件內的相對路徑。
+# 未修改，依原樣收錄（僅加上此說明）。
 """Processor for MOSS-Transcribe-Diarize audio-text inference."""
 
 from __future__ import annotations

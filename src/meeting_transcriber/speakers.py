@@ -1,10 +1,10 @@
-"""跨段說話人對應：模型的 S01、S02 只在同一段內一致，用聲紋把各段的人對起來，換成整場統一的 P01、P02。
+"""跨段說話人對應：模型的 S01、S02 只在同一段內一致，以聲紋對應各段的說話人，換成整場統一的 P01、P02。
 
-做法（實測 1 小時 55 分會議，10 分鐘一段：26 組參考配對 0 錯誤合併，約 5 秒）：
-1. 每段每個說話人，取 1.5 秒以上的句子（每句最多 10 秒，最多 60 秒），用 ECAPA 算聲紋後平均。
-2. 平均連結的階層式分群：相似度高於門檻才合併；同一段的兩個人一定是不同人，不能合併。
-3. 沒有 1.5 秒以上句子的人，用他全部的話算聲紋，併到最像且同段沒有衝突的群（低於門檻就算新的人）。
-4. 依說話總時間由多到少編成 P01、P02…
+做法：
+1. 每段每位說話人取 1.5 秒以上的句子（每句最多 10 秒，合計最多 60 秒），以 ECAPA 計算聲紋後取平均。
+2. 平均連結的階層式分群：相似度高於門檻才合併；同一段內的不同編號一律視為不同人。
+3. 沒有 1.5 秒以上句子的說話人，以其全部語句計算聲紋，併入最相似且同段無衝突的群；低於門檻則視為新的說話人。
+4. 依說話總時間由多到少編為 P01、P02…
 """
 import itertools
 from collections import defaultdict
@@ -20,6 +20,8 @@ THRESHOLD = 0.5
 MIN_UTTERANCE = 1.5
 MAX_UTTERANCE = 10
 MAX_PER_SPEAKER = 60
+MIN_SHORT_TOTAL = 0.3       # 語句總長低於此秒數時不計算聲紋
+MIN_SPAN = 0.1              # 短於此秒數的語句不納入聲紋計算
 
 
 def _embed(encoder, audio: np.ndarray, spans) -> np.ndarray:
@@ -56,6 +58,7 @@ def assign_speakers(utterances: list[Utterance], audio: np.ndarray, model_dir: P
     spans = defaultdict(list)
     for u in utterances:
         spans[(u.segment, u.speaker)].append((u.start, u.end))
+    talk = {k: sum(b - a for a, b in ivs) for k, ivs in spans.items()}
     encoder = EncoderClassifier.from_hparams(source=str(model_dir), savedir=str(model_dir),
                                              run_opts={"device": "cuda:0"})
     try:
@@ -71,8 +74,10 @@ def assign_speakers(utterances: list[Utterance], audio: np.ndarray, model_dir: P
             if picked:
                 main_keys.append(key)
                 main_embs.append(_embed(encoder, audio, picked))
-            elif sum(b - a for a, b in ivs) >= 0.3:
-                short[key] = _embed(encoder, audio, ivs)
+            else:
+                usable = [(a, b) for a, b in ivs if b - a >= MIN_SPAN]
+                if sum(b - a for a, b in usable) >= MIN_SHORT_TOTAL:
+                    short[key] = _embed(encoder, audio, usable)
     finally:
         del encoder
         torch.cuda.empty_cache()
@@ -89,10 +94,9 @@ def assign_speakers(utterances: list[Utterance], audio: np.ndarray, model_dir: P
         else:
             members.append([key])
             centers.append(e)
-    for key in spans:                      # 講話太短算不出聲紋的，各自算一個人
+    for key in spans:                      # 語句過短、無法計算聲紋的說話人各自視為一人
         if not any(key in m for m in members):
             members.append([key])
 
-    talk = {k: sum(b - a for a, b in ivs) for k, ivs in spans.items()}
     members.sort(key=lambda m: -sum(talk[k] for k in m))
     return {k: f"P{n + 1:02d}" for n, m in enumerate(members) for k in m}
