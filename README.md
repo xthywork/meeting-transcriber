@@ -63,6 +63,7 @@ mp3、m4a、wav、mp4 這些常見格式都可以直接用。
 | `-o` | 逐字稿要存在哪裡 | `-o 逐字稿.md` |
 | `-h` | 列出所有選項 | |
 | `-help` | 顯示詳細說明 | |
+| `-V` | 顯示版本 | |
 
 幾個例子：
 
@@ -232,10 +233,25 @@ mid ：7.01 ÷ 2.00 = 3.5 → 3 段
 
 ---
 
+## 開發
+
+測試只涵蓋不需要顯示卡的部分（切段、顯存推算、參數解析），不用安裝 PyTorch：
+
+```bash
+uv run --no-project --python 3.12 --with pytest --with numpy --with python-dotenv env PYTHONPATH=src pytest
+```
+
+改版內容記錄在 [CHANGELOG.md](CHANGELOG.md)。
+
+---
+
 ## 授權
+
+`mtr` 使用 [Apache License 2.0](LICENSE)：可以自由使用、修改、轉發，包括商業用途，
+只要保留授權聲明，並註明改過哪些地方。
 
 - `src/meeting_transcriber/moss/` 裡的程式碼來自
   [OpenMOSS-Team/MOSS-Transcribe-Diarize](https://huggingface.co/OpenMOSS-Team/MOSS-Transcribe-Diarize)（版本 10304d9），
-  使用 Apache License 2.0，全文在 `LICENSES/Apache-2.0.txt`。每個檔案開頭都寫了改過哪裡。
-- 轉錄模型和聲紋模型 [speechbrain/spkrec-ecapa-voxceleb](https://huggingface.co/speechbrain/spkrec-ecapa-voxceleb)
-  也都是 Apache License 2.0。
+  一樣是 Apache License 2.0。每個檔案開頭都寫了改過哪裡。
+- 執行時下載的轉錄模型和聲紋模型 [speechbrain/spkrec-ecapa-voxceleb](https://huggingface.co/speechbrain/spkrec-ecapa-voxceleb)
+  也都是 Apache License 2.0，不包含在這個 repo 裡。

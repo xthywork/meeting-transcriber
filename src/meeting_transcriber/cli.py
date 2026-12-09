@@ -12,6 +12,7 @@ os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
 os.environ.setdefault("TRANSFORMERS_VERBOSITY", "error")
 warnings.filterwarnings("ignore")      # 套件內部的棄用提醒，與使用者無關
 
+from . import __version__
 from .config import AUTO_MIN_BATCH, MODES, TOLERANCE, VERIFIED_MINUTES, VRAM_SHARE, add_arguments, load_settings
 
 SHORT_HELP = f"""用法：mtr [選項] 錄音檔
@@ -22,6 +23,7 @@ SHORT_HELP = f"""用法：mtr [選項] 錄音檔
   -o 檔案      逐字稿存檔位置（預設 <檔名>_transcript.md）
   -h           顯示這份簡短說明
   -help        顯示詳細說明
+  -V           顯示版本
 """
 
 
@@ -69,6 +71,7 @@ def build_parser() -> argparse.ArgumentParser:
     add_arguments(ap)
     ap.add_argument("-h", action=_ShortHelp)
     ap.add_argument("-help", "--help", action="help", help="顯示詳細說明")
+    ap.add_argument("-V", "--version", action="version", version=f"mtr {__version__}", help="顯示版本")
     return ap
 
 

@@ -1,0 +1,49 @@
+"""顯存推算：數字要和 README 的表格一致（RTX 3060 12 GB，總顯存 11.6 GiB）。"""
+from types import SimpleNamespace
+
+import pytest
+
+from meeting_transcriber.cli import choose_segment
+from meeting_transcriber.config import MODES, TOLERANCE
+from meeting_transcriber.memory import MemoryModel
+
+# MOSS-Transcribe-Diarize 0.9B 的實際參數（from_model_dir 讀出來的值）
+MEM = MemoryModel(weights_gib=1.69, input_tokens_per_second=13.3, kv_bytes_per_token=112 * 1024,
+                  context_tokens=131072)
+BUDGET_12GB = 11.62 * 0.8
+
+
+def cfg(minutes=None, parallel=None):
+    return SimpleNamespace(minutes=minutes, parallel=parallel)
+
+
+@pytest.mark.parametrize("mode,gib", [("high", 2.94), ("mid", 2.00), ("low", 1.06), ("fast", 0.68)])
+def test_per_segment(mode, gib):
+    assert MEM.per_segment_gib(MODES[mode] * 60 + TOLERANCE) == pytest.approx(gib, abs=0.01)
+
+
+def test_auto_on_12gb_picks_mid_x3():
+    seconds, batch, _ = choose_segment(cfg(), MEM, BUDGET_12GB)
+    assert (seconds, batch) == (600, 3)
+
+
+@pytest.mark.parametrize("parallel,mode", [(1, "high"), (2, "high"), (3, "mid"), (4, "low"), (6, "low"),
+                                           (7, "fast"), (10, "fast")])
+def test_parallel_picks_longest_mode_that_fits(parallel, mode):
+    seconds, batch, _ = choose_segment(cfg(parallel=parallel), MEM, BUDGET_12GB)
+    assert (seconds, batch) == (MODES[mode] * 60, parallel)
+
+
+def test_too_many_parallel_errors():
+    with pytest.raises(SystemExit):
+        choose_segment(cfg(parallel=11), MEM, BUDGET_12GB)
+
+
+def test_mode_too_large_for_budget_errors():
+    with pytest.raises(SystemExit):
+        choose_segment(cfg(minutes=10, parallel=5), MEM, 11.62)
+
+
+def test_max_seconds_fits_one_segment():
+    s = MEM.max_seconds(4.0)
+    assert MEM.batch_size(s, 4.0) == 1 and MEM.batch_size(s + 1, 4.0) == 0

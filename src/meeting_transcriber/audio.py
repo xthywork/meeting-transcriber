@@ -60,7 +60,7 @@ def plan_cuts(total: float, silences, lo: float, hi: float, quietest=None, warn=
         if cands:
             cuts.append(max(cands)[1])
         elif quietest:
-            cut = quietest(start + lo, min(start + hi, total - lo / 2))
+            cut = quietest(start + lo, max(start + lo, min(start + hi, total - lo / 2)))
             warn(f"  {fmt_time(start)} 之後 {lo:.0f}~{hi:.0f} 秒內沒有停頓，改切在最安靜處 {fmt_time(cut)}")
             cuts.append(cut)
         else:
@@ -72,6 +72,8 @@ def plan_cuts(total: float, silences, lo: float, hi: float, quietest=None, warn=
 
 def quietest_point(src: Path, a: float, b: float) -> float:
     """在 a~b 秒之間找平均能量最低的 0.5 秒（每 0.1 秒試一次），回傳它的中點（秒）。"""
+    if b - a <= 0.5:
+        return (a + b) / 2
     audio = read_segment(src, a, b)
     win, hop = SAMPLE_RATE // 2, SAMPLE_RATE // 10
     if len(audio) <= win:

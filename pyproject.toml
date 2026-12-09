@@ -3,6 +3,19 @@ name = "meeting-transcriber"
 version = "0.2.0"
 description = "用 MOSS-Transcribe-Diarize 把多人會議錄音轉成標好說話人的逐字稿，給語言模型讀"
 readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+authors = [{ name = "xthybot" }]
+keywords = ["transcription", "speaker-diarization", "meeting", "asr", "moss", "chinese"]
+classifiers = [
+    "Environment :: Console",
+    "Environment :: GPU :: NVIDIA CUDA",
+    "Natural Language :: Chinese (Simplified)",
+    "Natural Language :: Chinese (Traditional)",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Topic :: Multimedia :: Sound/Audio :: Speech",
+]
 requires-python = ">=3.11"
 dependencies = [
     "torch==2.11.0",
@@ -14,6 +27,14 @@ dependencies = [
     "numpy",
     "python-dotenv",
 ]
+
+[project.urls]
+Repository = "https://github.com/xthybot/meeting-transcriber"
+Issues = "https://github.com/xthybot/meeting-transcriber/issues"
+Changelog = "https://github.com/xthybot/meeting-transcriber/blob/main/CHANGELOG.md"
+
+[dependency-groups]
+dev = ["pytest"]
 
 [project.scripts]
 mtr = "meeting_transcriber.cli:main"
@@ -30,3 +51,6 @@ torchaudio = { index = "pytorch-cu128" }
 name = "pytorch-cu128"
 url = "https://download.pytorch.org/whl/cu128"
 explicit = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
