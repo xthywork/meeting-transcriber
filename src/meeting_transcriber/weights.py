@@ -22,10 +22,12 @@ def _asr_complete(d: Path) -> bool:
 def ensure_weights(weights_dir: Path, log=print) -> tuple[Path, Path]:
     """回傳 (轉錄模型資料夾, 聲紋模型資料夾)。"""
     from huggingface_hub import snapshot_download
+    from huggingface_hub.utils import enable_progress_bars
 
+    enable_progress_bars()          # 只有第一次下載會用到；中斷後重跑會從斷掉的地方接著下載
     asr = weights_dir / ASR_REPO.split("/")[-1]
     if not _asr_complete(asr):
-        log(f"下載轉錄模型（約 1.8 GB）到 {asr}")
+        log(f"第一次使用，下載轉錄模型（約 1.8 GB）到 {asr}")
         snapshot_download(ASR_REPO, revision=ASR_REVISION, local_dir=asr)
     speaker = weights_dir / SPEAKER_REPO.split("/")[-1]
     if not all((speaker / f).exists() for f in _SPEAKER_FILES):

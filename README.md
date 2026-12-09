@@ -33,7 +33,7 @@ git clone https://github.com/xthybot/meeting-transcriber.git ~/meeting-transcrib
 uv tool install -e ~/meeting-transcriber --python 3.12
 ```
 
-第一次執行時會自動下載兩個模型，大約 1.9 GB，之後就不用再下載：
+第一次執行時會自動下載兩個模型，大約 1.9 GB（畫面會顯示下載進度；中途斷掉的話，重新執行會接著下載；嫌慢的話可以設定 Hugging Face 的 `HF_TOKEN` 環境變數加速），之後就不用再下載：
 
 - **轉錄模型**（約 1.8 GB）：把聲音轉成文字，並分出說話的人。
 - **聲紋模型**（約 80 MB）：辨認聲音是不是同一個人。
