@@ -1,19 +1,11 @@
 """用 ffmpeg 讀音訊、找停頓、決定切點。"""
 import json
-import re
 import subprocess
 from pathlib import Path
 
 import numpy as np
 
 SAMPLE_RATE = 16000          # 模型要求 16 kHz 單聲道
-
-
-def _ffmpeg_stderr(src: Path, audio_filter: str) -> str:
-    return subprocess.run(
-        ["ffmpeg", "-hide_banner", "-nostats", "-i", str(src), "-af", audio_filter, "-f", "null", "-"],
-        capture_output=True, text=True,
-    ).stderr
 
 
 def duration(src: Path) -> float:
@@ -24,35 +16,70 @@ def duration(src: Path) -> float:
     return float(json.loads(out)["format"]["duration"])
 
 
+FRAME = SAMPLE_RATE // 10     # 每 0.1 秒算一次音量
+QUIET_PERCENTILE = 10         # 錄音中最安靜的 10% 當作「背景聲」
+QUIET_MARGIN_DB = 2           # 比背景聲大不超過 2 dB 就算安靜
+
+
+def frame_levels(src: Path) -> np.ndarray:
+    """整份錄音每 0.1 秒的音量（dB），邊解碼邊算，不把整份音訊放進記憶體。"""
+    proc = subprocess.Popen(
+        ["ffmpeg", "-v", "error", "-i", str(src), "-ac", "1", "-ar", str(SAMPLE_RATE), "-f", "f32le", "-"],
+        stdout=subprocess.PIPE,
+    )
+    levels, chunk = [], FRAME * 4 * 600            # 一次讀 60 秒
+    while raw := proc.stdout.read(chunk):
+        x = np.frombuffer(raw[: len(raw) // (FRAME * 4) * FRAME * 4], dtype=np.float32).astype(np.float64)
+        levels.append(10 * np.log10((x.reshape(-1, FRAME) ** 2).mean(1) + 1e-12))
+    proc.wait()
+    return np.concatenate(levels) if levels else np.zeros(0)
+
+
 def find_silences(src: Path, min_silence: float) -> tuple[float, list[tuple[float, float]]]:
     """找出所有至少停 min_silence 秒的停頓，回傳 (門檻 dB, [(開始秒, 結束秒), ...])。
-    門檻取「平均音量 − 2 dB」（限制在 -50 ~ -25 dB），讓音量大小不同的錄音都能用。"""
-    mean = float(re.search(r"mean_volume: (-?[\d.]+) dB", _ffmpeg_stderr(src, "volumedetect")).group(1))
-    threshold = max(-50.0, min(-25.0, mean - 2))
-    out = _ffmpeg_stderr(src, f"silencedetect=noise={threshold}dB:d={min_silence}")
-    starts = [float(x) for x in re.findall(r"silence_start: (-?[\d.]+)", out)]
-    ends = [float(x) for x in re.findall(r"silence_end: (-?[\d.]+)", out)]
-    return threshold, list(zip(starts, ends))
+    門檻取「最安靜的 10% 音量 + 2 dB」：背景安靜或吵雜的錄音，都以它自己的背景聲為準。"""
+    db = frame_levels(src)
+    if not len(db):
+        return 0.0, []
+    threshold = float(np.percentile(db, QUIET_PERCENTILE)) + QUIET_MARGIN_DB
+    quiet = np.concatenate([[False], db < threshold, [False]])
+    edges = np.flatnonzero(np.diff(quiet.astype(np.int8)))
+    min_frames = round(min_silence * 10)
+    return threshold, [(s / 10, e / 10) for s, e in zip(edges[::2], edges[1::2]) if e - s >= min_frames]
 
 
-def plan_cuts(total: float, silences, lo: float, hi: float, warn=print) -> list[float]:
+def plan_cuts(total: float, silences, lo: float, hi: float, quietest=None, warn=print) -> list[float]:
     """從頭開始，每段在 lo~hi 秒之間挑停頓最久的地方切；剩下不到 hi 秒就整段收尾。
-    範圍內沒有停頓時放寬到 lo/2 秒；還是沒有才直接切在 hi 秒。
+    範圍內沒有停頓時（例如背景比較吵的錄音），改切在範圍內音量最小的 0.5 秒（quietest(a, b) 回傳秒數）。
     盡量讓最後一段至少留 lo/2 秒，避免收尾只剩幾秒的碎片。"""
     cuts = [0.0]
     while total - cuts[-1] > hi:
         start = cuts[-1]
-        for a in (lo, lo / 2):
-            cands = [(e - s, (s + e) / 2) for s, e in silences if start + a <= (s + e) / 2 <= start + hi]
-            cands = [c for c in cands if total - c[1] >= lo / 2] or cands
-            if cands:
-                cuts.append(max(cands)[1])
-                break
+        cands = [(e - s, (s + e) / 2) for s, e in silences if start + lo <= (s + e) / 2 <= start + hi]
+        cands = [c for c in cands if total - c[1] >= lo / 2] or cands
+        if cands:
+            cuts.append(max(cands)[1])
+        elif quietest:
+            cut = quietest(start + lo, min(start + hi, total - lo / 2))
+            warn(f"  {fmt_time(start)} 之後 {lo:.0f}~{hi:.0f} 秒內沒有停頓，改切在最安靜處 {fmt_time(cut)}")
+            cuts.append(cut)
         else:
-            warn(f"⚠ {fmt_time(start)} 之後 {lo / 2:.0f}~{hi:.0f} 秒內沒有停頓，直接切在 {hi:.0f} 秒")
+            warn(f"⚠ {fmt_time(start)} 之後 {lo:.0f}~{hi:.0f} 秒內沒有停頓，直接切在 {hi:.0f} 秒")
             cuts.append(start + hi)
     cuts.append(total)
     return cuts
+
+
+def quietest_point(src: Path, a: float, b: float) -> float:
+    """在 a~b 秒之間找平均能量最低的 0.5 秒（每 0.1 秒試一次），回傳它的中點（秒）。"""
+    audio = read_segment(src, a, b)
+    win, hop = SAMPLE_RATE // 2, SAMPLE_RATE // 10
+    if len(audio) <= win:
+        return (a + b) / 2
+    power = np.concatenate([[0.0], np.cumsum(audio.astype(np.float64) ** 2)])
+    starts = np.arange(0, len(audio) - win + 1, hop)
+    energy = power[starts + win] - power[starts]
+    return a + (starts[int(energy.argmin())] + win / 2) / SAMPLE_RATE
 
 
 def read_segment(src: Path, start: float, end: float) -> np.ndarray:

@@ -137,7 +137,7 @@ def main():
     if not torch.cuda.is_available():
         sys.exit("需要 NVIDIA 顯卡（CUDA）")
 
-    from .audio import duration, find_silences, fmt_time, plan_cuts, read_segment
+    from .audio import duration, find_silences, fmt_time, plan_cuts, quietest_point, read_segment
     from .memory import GIB, MemoryModel
     from .weights import ensure_weights
 
@@ -164,7 +164,8 @@ def main():
     t0 = time.time()
     total = duration(args.audio)
     threshold, silences = find_silences(args.audio, cfg.min_silence)
-    cuts = plan_cuts(total, silences, seconds - TOLERANCE, longest, warn=log)
+    cuts = plan_cuts(total, silences, seconds - TOLERANCE, longest,
+                     quietest=lambda a, b: quietest_point(args.audio, a, b), warn=log)
     log(f"錄音 {fmt_time(total)}，靜音門檻 {threshold:.1f} dB，找到 {len(silences)} 個停頓，切成 {len(cuts) - 1} 段")
 
     from .transcriber import Transcriber
