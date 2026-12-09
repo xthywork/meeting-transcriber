@@ -5,7 +5,7 @@ description = "在本機將多人會議錄音轉為標註說話人的逐字稿�
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
-authors = [{ name = "xthybot" }]
+authors = [{ name = "xthywork" }]
 keywords = ["transcription", "speaker-diarization", "meeting", "asr", "moss", "chinese"]
 classifiers = [
     "Development Status :: 4 - Beta",
@@ -32,9 +32,9 @@ dependencies = [
 ]
 
 [project.urls]
-Repository = "https://github.com/xthybot/meeting-transcriber"
-Issues = "https://github.com/xthybot/meeting-transcriber/issues"
-Changelog = "https://github.com/xthybot/meeting-transcriber/blob/main/CHANGELOG.md"
+Repository = "https://github.com/xthywork/meeting-transcriber"
+Issues = "https://github.com/xthywork/meeting-transcriber/issues"
+Changelog = "https://github.com/xthywork/meeting-transcriber/blob/main/CHANGELOG.md"
 
 [dependency-groups]
 dev = ["pytest"]

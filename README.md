@@ -30,7 +30,7 @@
 ## 安裝
 
 ```bash
-git clone https://github.com/xthybot/meeting-transcriber.git ~/meeting-transcriber
+git clone https://github.com/xthywork/meeting-transcriber.git ~/meeting-transcriber
 uv tool install -e ~/meeting-transcriber --python 3.12
 ```
 
@@ -233,7 +233,7 @@ uv run --no-project --python 3.12 --with pytest --with numpy --with python-doten
 
 ## 授權
 
-Copyright 2026 xthybot
+Copyright 2026 xthywork
 
 `mtr` 以 [Apache License 2.0](LICENSE) 授權，條款詳見 LICENSE。
 
