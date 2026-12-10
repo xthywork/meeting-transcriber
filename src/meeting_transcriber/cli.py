@@ -16,7 +16,9 @@ from .config import (AUTO_MIN_BATCH, IS_SOURCE_INSTALL, MODES, TOLERANCE, VERIFI
 if sys.platform.startswith("linux"):     # Windows 版 PyTorch 不支援此設定
     os.environ.setdefault("PYTORCH_ALLOC_CONF", "expandable_segments:True")   # 減少顯示記憶體碎片
 os.environ.setdefault("TRANSFORMERS_VERBOSITY", "error")
-os.environ["HF_HOME"] = str(WEIGHTS_DIR / ".cache" / "huggingface")   # 下載暫存放在專案資料夾內，不寫入系統快取
+# 下載暫存與顯示卡驅動的編譯快取都放在專案資料夾內，不寫入系統的其他位置
+os.environ["HF_HOME"] = str(WEIGHTS_DIR / ".cache" / "huggingface")
+os.environ["CUDA_CACHE_PATH"] = str(WEIGHTS_DIR / ".cache" / "nv")
 warnings.filterwarnings("ignore")      # 相依套件的棄用提醒，與使用者無關
 
 SHORT_HELP = f"""用法：mtr 錄音檔 [輸出檔] [選項]
