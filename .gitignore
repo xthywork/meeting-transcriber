@@ -5,4 +5,3 @@ __pycache__/
 dist/
 .env
 .pytest_cache/
-*_transcript.md

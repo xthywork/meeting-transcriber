@@ -4,26 +4,35 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import warnings
 from pathlib import Path
 
-os.environ.setdefault("PYTORCH_ALLOC_CONF", "expandable_segments:True")   # 減少顯示記憶體碎片
+from . import __version__
+from .config import (AUTO_MIN_BATCH, IS_SOURCE_INSTALL, MODES, TOLERANCE, VERIFIED_MINUTES, VRAM_SHARE, WEIGHTS_DIR,
+                     add_arguments, load_settings)
+
+if sys.platform.startswith("linux"):     # Windows 版 PyTorch 不支援此設定
+    os.environ.setdefault("PYTORCH_ALLOC_CONF", "expandable_segments:True")   # 減少顯示記憶體碎片
 os.environ.setdefault("TRANSFORMERS_VERBOSITY", "error")
+os.environ["HF_HOME"] = str(WEIGHTS_DIR / ".cache" / "huggingface")   # 下載暫存放在專案資料夾內，不寫入系統快取
 warnings.filterwarnings("ignore")      # 相依套件的棄用提醒，與使用者無關
 
-from . import __version__
-from .config import AUTO_MIN_BATCH, MODES, TOLERANCE, VERIFIED_MINUTES, VRAM_SHARE, add_arguments, load_settings
+SHORT_HELP = f"""用法：mtr 錄音檔 [輸出檔] [選項]
 
-SHORT_HELP = f"""用法：mtr [選項] 錄音檔
+  錄音檔       ffmpeg 可讀取的錄音或影片檔
+  輸出檔       逐字稿存檔位置；未指定時存到目前資料夾的 <錄音檔名>.md，
+               指定資料夾時存到該資料夾的 <錄音檔名>.md；檔案已存在時會先詢問是否覆蓋
 
   -m 模式      每段長度：{' / '.join(f'{k}（{v} 分）' for k, v in MODES.items())}，或分鐘數；未指定時依顯示記憶體自動選擇
   -v GB        顯示記憶體用量上限；未指定時以總量的 {VRAM_SHARE:.0%} 估算
   -p 段數      同時轉錄的段數；未指定時依顯示記憶體估算
-  -o 檔案      逐字稿存檔位置（預設 <檔名>_transcript.md）
   -h           顯示簡短說明
   -help        顯示詳細說明
   -V           顯示版本
+
+  選項可放在錄音檔與輸出檔的前面、中間或後面。
 """
 
 
@@ -68,7 +77,7 @@ class _Parser(argparse.ArgumentParser):
 
 def build_parser() -> argparse.ArgumentParser:
     ap = _Parser(
-        allow_abbrev=False, prog="mtr", usage="mtr [選項] 錄音檔", add_help=False, formatter_class=_Formatter,
+        allow_abbrev=False, prog="mtr", usage="mtr 錄音檔 [輸出檔] [選項]", add_help=False, formatter_class=_Formatter,
         description="使用 MOSS-Transcribe-Diarize 將會議錄音轉為逐字稿，並標註整場一致的說話人（P01、P02…）。\n"
                     "每次換人一行：[分:秒] P01：內容（超過一小時為 [時:分:秒]）。",
         epilog=f"""每段長度與速度（以 RTX 3060 12 GB、2 小時會議為例）：
@@ -84,18 +93,20 @@ def build_parser() -> argparse.ArgumentParser:
   未指定 -m 時，從 high 依序往下，選擇第一個可同時轉錄至少 {AUTO_MIN_BATCH} 段的段長。
   指定 -p 時即同時轉錄該段數，容納不下時會顯示錯誤；未指定 -m 時改選可容納 -p 段的最長段長。
 
-設定優先順序：指令參數 > 環境變數 > 目前資料夾的 .env > 專案資料夾的 .env > 預設值。
+設定優先順序：指令參數 > 環境變數 > 專案資料夾的 .env > 預設值。
+選項可放在錄音檔與輸出檔的前面、中間或後面。輸出檔已存在時，會先詢問是否覆蓋。
 
 範例：
-  mtr 會議.m4a
-  mtr -m fast 會議.m4a
-  mtr -m 7 -v 10 會議.m4a -o 逐字稿.md
-  mtr -m low -p 4 會議.m4a""")
+  mtr 會議.m4a                     存為目前資料夾的 會議.md
+  mtr 會議.m4a 紀錄/週會.md        存為 紀錄/週會.md
+  mtr 會議.m4a -m fast
+  mtr -m 7 -v 10 會議.m4a 紀錄/
+  mtr 會議.m4a 週會.md -m low -p 4""")
     ap._positionals.title = "參數"
     ap._optionals.title = "選項"
     ap.add_argument("audio", type=Path, metavar="錄音檔", help="錄音檔（支援 ffmpeg 可讀取的格式）")
-    ap.add_argument("-o", "--output", type=Path, metavar="檔案",
-                    help="逐字稿存檔位置（預設：錄音檔所在資料夾的 <檔名>_transcript.md）")
+    ap.add_argument("output", nargs="?", metavar="輸出檔",
+                    help="逐字稿存檔位置（預設：目前資料夾的 <錄音檔名>.md；指定資料夾時存到該資料夾的 <錄音檔名>.md）")
     add_arguments(ap)
     ap.add_argument("-h", action=_ShortHelp)
     ap.add_argument("-help", "--help", action="help", help="顯示詳細說明")
@@ -155,18 +166,46 @@ def choose_segment(cfg, mem, budget: float) -> tuple[float, int, str]:
     return seconds, cfg.parallel or batch, (f"指定 {name}" if name else "指定分鐘數")
 
 
+def resolve_output(audio: Path, output: str | None) -> Path:
+    """未指定時為目前資料夾的 <錄音檔名>.md；指定資料夾時為該資料夾的 <錄音檔名>.md。"""
+    name = f"{audio.stem}.md"
+    if output is None:
+        return Path.cwd() / name
+    path = Path(output).expanduser()
+    if path.is_dir() or output.endswith(("/", os.sep)):     # 以斜線結尾表示資料夾
+        return path / name
+    return path
+
+
+def _confirm_overwrite(path: Path) -> bool:
+    print(f"{path} 已存在，要覆蓋嗎？[y/N] ", end="", file=sys.stderr, flush=True)
+    return sys.stdin.readline().strip().lower() in ("y", "yes")
+
+
+def _check_writable(folder: Path) -> bool:
+    try:
+        with tempfile.TemporaryFile(dir=folder):
+            return True
+    except OSError:
+        return False
+
+
 def main():
+    for stream in (sys.stdout, sys.stderr):      # 不論系統預設編碼，畫面輸出一律使用 UTF-8
+        stream.reconfigure(encoding="utf-8", errors="replace")
     if len(sys.argv) == 1:
         print(SHORT_HELP, end="")
         sys.exit(2)
     try:
-        _run(build_parser().parse_args())
+        _run(build_parser().parse_intermixed_args())
     except KeyboardInterrupt:
         log("\n已中斷")
         sys.exit(130)
 
 
 def _run(args):
+    if not IS_SOURCE_INSTALL:
+        sys.exit("請從 clone 的專案資料夾安裝：uv tool install -e <專案資料夾> --python 3.12")
     cfg = load_settings(args)
 
     if not args.audio.is_file():
@@ -174,13 +213,15 @@ def _run(args):
     for tool in ("ffmpeg", "ffprobe"):
         if not shutil.which(tool):
             sys.exit(f"找不到 {tool}，請先安裝 ffmpeg")
-    output = args.output or args.audio.with_name(f"{args.audio.stem}_transcript.md")
-    if output.is_dir():
-        sys.exit(f"輸出位置是資料夾，請指定檔名：{output}")
+    output = resolve_output(args.audio, args.output)
     if not output.parent.is_dir():
         sys.exit(f"輸出資料夾不存在：{output.parent}")
-    if not os.access(output.parent, os.W_OK):
+    if output.exists() and output.resolve() == args.audio.resolve():
+        sys.exit(f"輸出檔與錄音檔相同，請指定其他檔名：{output}")
+    if not _check_writable(output.parent):
         sys.exit(f"無法寫入輸出資料夾：{output.parent}")
+    if output.exists() and not _confirm_overwrite(output):
+        sys.exit("已取消，未覆蓋既有檔案")
 
     from .audio import duration, find_silences, fmt_time, plan_cuts, quietest_point, read_segment
     try:
@@ -195,7 +236,7 @@ def _run(args):
     from .memory import GIB, MemoryModel
     from .weights import ensure_weights
 
-    asr_dir, speaker_dir = ensure_weights(cfg.weights_dir, log)
+    asr_dir, speaker_dir = ensure_weights(WEIGHTS_DIR, log)
     mem = MemoryModel.from_model_dir(asr_dir)
     total_vram = torch.cuda.get_device_properties(0).total_memory / GIB
     if cfg.max_vram_gb is None:
@@ -255,7 +296,7 @@ def _run(args):
             starts.setdefault(u.segment, u.start)
         names = {(u.segment, u.speaker): f"{u.speaker}@{fmt_time(starts[u.segment])}" for u in utterances}
         speakers = "未完成跨段說話人對應"
-    output.write_text(format_transcript(utterances, names), encoding="utf-8")
+    output.write_text(format_transcript(utterances, names), encoding="utf-8", newline="\n")   # 各系統輸出一致
     log(f"完成：{output}（共 {(time.time() - t0) / 60:.1f} 分鐘，{speakers}，顯示記憶體峰值 {peak:.1f} GB）")
 
 

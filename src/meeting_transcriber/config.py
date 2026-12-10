@@ -1,4 +1,4 @@
-"""設定：指令參數 > 環境變數 > 目前資料夾的 .env > 專案資料夾的 .env > 預設值。"""
+"""設定：指令參數 > 環境變數 > 專案資料夾的 .env > 預設值。"""
 import argparse
 import os
 from dataclasses import dataclass
@@ -7,7 +7,8 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 PROJECT_DIR = Path(__file__).resolve().parents[2]
-IS_SOURCE_INSTALL = (PROJECT_DIR / "pyproject.toml").exists()   # 以 uv tool install -e 從原始碼安裝
+IS_SOURCE_INSTALL = (PROJECT_DIR / "pyproject.toml").exists()   # 以 uv tool install -e 從 clone 的資料夾安裝
+WEIGHTS_DIR = PROJECT_DIR / "weights"   # 模型權重與下載暫存一律放在專案資料夾內
 
 # 每段長度（分鐘），由長到短；自動選擇時依此順序
 MODES = {"high": 15, "mid": 10, "low": 5, "fast": 3}
@@ -23,7 +24,6 @@ class Settings:
     max_vram_gb: float | None   # None：顯示卡總量 × 80%
     parallel: int | None        # None：依顯示記憶體估算
     min_silence: float
-    weights_dir: Path
 
 
 def _env(name: str) -> str | None:
@@ -68,13 +68,10 @@ def add_arguments(ap: argparse.ArgumentParser):
                     help="同時轉錄的段數（未指定時依顯示記憶體估算）。容納不下時會顯示錯誤與可容納的段數；"
                          "未指定 -m 時改選可容納該段數的最長段長。環境變數 MTR_PARALLEL")
     ap.add_argument("--min-silence", metavar="秒", help="停頓的最短秒數（預設 0.5）。環境變數 MTR_MIN_SILENCE")
-    ap.add_argument("--weights-dir", metavar="資料夾", help="模型權重資料夾。環境變數 MTR_WEIGHTS_DIR")
 
 
 def load_settings(args: argparse.Namespace) -> Settings:
-    load_dotenv(Path.cwd() / ".env", override=False)
-    if IS_SOURCE_INSTALL:
-        load_dotenv(PROJECT_DIR / ".env", override=False)
+    load_dotenv(PROJECT_DIR / ".env", override=False)
 
     def pick(arg, flag, env):
         return (arg, flag) if arg else (_env(env), env)
@@ -84,17 +81,9 @@ def load_settings(args: argparse.Namespace) -> Settings:
     parallel_raw, parallel_name = pick(args.parallel, "-p", "MTR_PARALLEL")
     silence_raw, silence_name = pick(args.min_silence, "--min-silence", "MTR_MIN_SILENCE")
 
-    if args.weights_dir or _env("MTR_WEIGHTS_DIR"):
-        weights = Path(args.weights_dir or _env("MTR_WEIGHTS_DIR")).expanduser()
-    elif IS_SOURCE_INSTALL:
-        weights = PROJECT_DIR / "weights"
-    else:
-        weights = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share")) / "meeting-transcriber"
-
     return Settings(
         minutes=parse_mode(mode_raw, mode_name) if mode_raw else None,
         max_vram_gb=_number(vram_raw, vram_name, 1, 1024) if vram_raw else None,
         parallel=_integer(parallel_raw, parallel_name) if parallel_raw else None,
         min_silence=_number(silence_raw, silence_name, 0.1, 5) if silence_raw else 0.5,
-        weights_dir=weights,
     )

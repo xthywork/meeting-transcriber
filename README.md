@@ -10,9 +10,8 @@
 
 - 每次換人說話時換行，行首為時間與說話人編號。
 - P01、P02 等編號代表不同的人，整場會議一致；P01 為說話時間最長的人，依此類推。
-- 錄音全程在本機處理，不會上傳。
+- 錄音全程在本機處理，不會上傳；第一次執行下載模型後，轉錄過程不需連網。
 - 逐字稿主要供 ChatGPT、Claude 等語言模型摘要或整理使用，因此輸出為純文字，不另行排版或分段。
-- 模型輸出為簡體中文。
 
 在 12 GB 顯示卡（例如 RTX 3060）上，2 小時的會議約需 4~11 分鐘。
 
@@ -22,17 +21,49 @@
 
 | 項目 | 說明 |
 |---|---|
-| 作業系統 | Linux（已在 Ubuntu 上測試） |
-| NVIDIA 顯示卡 | 顯示記憶體至少約 4 GB，建議 12 GB |
-| [ffmpeg](https://ffmpeg.org/) | 用於讀取錄音檔。Ubuntu 可執行 `sudo apt install ffmpeg` 安裝 |
-| [uv](https://docs.astral.sh/uv/) | 用於安裝 `mtr` |
+| 作業系統 | Linux 或 Windows 10／11（64 位元） |
+| NVIDIA 顯示卡 | 顯示記憶體至少約 4 GB，建議 12 GB；需安裝 570 版以上的 NVIDIA 驅動程式 |
+| [Git](https://git-scm.com/) | 用於下載 `mtr` |
+| [ffmpeg](https://ffmpeg.org/) | 用於讀取錄音檔 |
+| [uv](https://docs.astral.sh/uv/) | 用於安裝 `mtr` 與所需的 Python 套件 |
 
 ## 安裝
+
+### Linux
+
+```bash
+sudo apt install git ffmpeg                       # Ubuntu；其他發行版請使用對應的套件管理工具
+curl -LsSf https://astral.sh/uv/install.sh | sh   # 安裝 uv
+```
+
+開啟新的終端機，再執行：
 
 ```bash
 git clone https://github.com/xthywork/meeting-transcriber.git ~/meeting-transcriber
 uv tool install -e ~/meeting-transcriber --python 3.12
 ```
+
+### Windows
+
+在 PowerShell 執行：
+
+```powershell
+winget install Git.Git
+winget install Gyan.FFmpeg
+powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"   # 安裝 uv
+```
+
+關閉 PowerShell 後重新開啟，再執行：
+
+```powershell
+git clone https://github.com/xthywork/meeting-transcriber.git $HOME\meeting-transcriber
+uv tool install -e $HOME\meeting-transcriber --python 3.12
+uv tool update-shell
+```
+
+再次關閉並重新開啟 PowerShell 後，即可使用 `mtr`。
+
+### 模型
 
 第一次執行時會自動下載兩個模型（共約 1.9 GB），之後不需再下載。下載過程會顯示進度；中斷後重新執行會從中斷處繼續。
 設定 Hugging Face 的 `HF_TOKEN` 環境變數可提高下載速率上限。
@@ -40,11 +71,26 @@ uv tool install -e ~/meeting-transcriber --python 3.12
 - **轉錄模型**（約 1.8 GB）：將語音轉為文字，並區分同一段內的說話人。
 - **聲紋模型**（約 80 MB）：判斷不同段的聲音是否屬於同一人。
 
-模型預設存放在專案資料夾內的 `weights/`。
+模型與下載暫存檔一律存放在專案資料夾內的 `weights/`，不會寫入系統的其他位置。
+
+### 搬移與移除
+
+`mtr` 直接執行專案資料夾內的程式碼，安裝後請勿移動或重新命名專案資料夾。
+需要搬移時，搬移後在新位置重新執行 `uv tool install -e <專案資料夾> --python 3.12`。
+
+移除時執行 `uv tool uninstall meeting-transcriber`，再刪除專案資料夾即可。
+
+### 更新
+
+在專案資料夾內執行 `git pull`。
 
 ---
 
 ## 使用方式
+
+```
+mtr 錄音檔 [輸出檔] [選項]
+```
 
 基本用法（不需任何設定）：
 
@@ -52,8 +98,21 @@ uv tool install -e ~/meeting-transcriber --python 3.12
 mtr 會議.m4a
 ```
 
-完成後，錄音檔所在的資料夾會產生 `會議_transcript.md`，即為逐字稿。
-支援 mp3、m4a、wav、mp4 等常見格式。
+完成後，**目前所在的資料夾**會產生 `會議.md`，即為逐字稿。
+錄音檔支援 mp3、m4a、wav、mp4 等 ffmpeg 可讀取的格式；可以寫檔名，也可以寫完整路徑。
+
+### 輸出檔
+
+| 寫法 | 逐字稿存檔位置 |
+|---|---|
+| `mtr 會議.m4a` | 目前資料夾的 `會議.md` |
+| `mtr 會議.m4a 週會.md` | 目前資料夾的 `週會.md` |
+| `mtr 會議.m4a 紀錄/` | `紀錄` 資料夾內的 `會議.md` |
+| `mtr 會議.m4a 紀錄/週會.md` | `紀錄` 資料夾內的 `週會.md` |
+
+- 輸出的資料夾必須已經存在。
+- 輸出檔已存在時，會先詢問是否覆蓋（`[y/N]`）；輸入 `y` 才會覆蓋，直接按 Enter 則取消。
+- 逐字稿一律以 UTF-8 編碼、LF 換行存檔，在 Linux 與 Windows 上內容完全相同。
 
 ### 常用選項
 
@@ -62,20 +121,20 @@ mtr 會議.m4a
 | `-m` | 每段長度（見下一節） | `-m fast`、`-m 7` |
 | `-p` | 同時轉錄的段數 | `-p 4` |
 | `-v` | 顯示記憶體用量上限（GB） | `-v 10` |
-| `-o` | 逐字稿存檔位置 | `-o 逐字稿.md` |
 | `-h` | 顯示簡短說明 | |
 | `-help` | 顯示詳細說明 | |
 | `-V` | 顯示版本 | |
 
+選項可放在錄音檔與輸出檔的前面、中間或後面。
 顯示記憶體相關數值的 GB 均指 GiB（1 GiB = 1024³ bytes），與程式輸出一致。
 
 範例：
 
 ```bash
-mtr -m fast 會議.m4a                  # 速度優先
-mtr -m high 會議.m4a                  # 說話人辨識準確度優先
-mtr -m 7 -v 10 會議.m4a -o 逐字稿.md   # 每段 7 分鐘，顯示記憶體上限 10 GB
-mtr -m low -p 4 會議.m4a              # 每段 5 分鐘，同時轉錄 4 段
+mtr 會議.m4a -m fast                  # 速度優先
+mtr 會議.m4a -m high                  # 說話人辨識準確度優先
+mtr -m 7 -v 10 會議.m4a 逐字稿.md      # 每段 7 分鐘，顯示記憶體上限 10 GB
+mtr 會議.m4a 紀錄/ -m low -p 4        # 每段 5 分鐘，同時轉錄 4 段，存到 紀錄/會議.md
 ```
 
 ### 速度與準確度（-m）
@@ -121,7 +180,7 @@ mtr -m low -p 4 會議.m4a              # 每段 5 分鐘，同時轉錄 4 段
 5. **對應說話人**：模型僅能區分同一段內的說話人，無法判斷不同段的說話人是否為同一人。
    程式會擷取每位說話人的聲紋，合併相似的聲紋，再統一編為 P01、P02……
    同一段內的不同編號一律視為不同人。
-6. **存檔**：將逐字稿寫入 `<檔名>_transcript.md`；轉錄完成後即將模型從顯示卡卸載。
+6. **存檔**：將逐字稿寫入輸出檔；轉錄完成後即將模型從顯示卡卸載。
 
 ---
 
@@ -138,11 +197,11 @@ mtr -m low -p 4 會議.m4a              # 每段 5 分鐘，同時轉錄 4 段
 某人在某一段只說了很短的話時，聲紋不足以辨認，會被視為新的說話人。
 改用 `-m high` 可以減少這種情況。
 
-**為什麼輸出是簡體中文？**
-模型本身輸出簡體中文。提供給語言模型閱讀時不影響理解；需要繁體中文時，可再以 OpenCC 等工具轉換。
+**出現「找不到 mtr」？**
+執行 `uv tool update-shell`，關閉終端機後重新開啟。
 
 **是否支援沒有 NVIDIA 顯示卡的電腦？**
-目前僅支援配備 NVIDIA 顯示卡的 Linux 電腦。
+目前僅支援配備 NVIDIA 顯示卡的 Linux 與 Windows 電腦。
 
 ---
 
@@ -212,10 +271,10 @@ mid ：7.01 ÷ 2.00 = 3.5 → 3 段
 | `-v` | `MTR_MAX_VRAM_GB` | 以顯示卡總量的 80% 估算 |
 | `-p` | `MTR_PARALLEL` | 自動估算 |
 | `--min-silence` | `MTR_MIN_SILENCE` | 0.5（停頓的最短秒數） |
-| `--weights-dir` | `MTR_WEIGHTS_DIR` | 專案內的 `weights/` |
 
+`.env` 須放在專案資料夾內；在任何資料夾執行 `mtr` 都使用同一份設定。
 同一項設定出現在多處時，優先順序如下：
-指令參數 → 環境變數 → 目前資料夾的 `.env` → 專案資料夾的 `.env` → 預設值。
+指令參數 → 環境變數 → 專案資料夾的 `.env` → 預設值。
 
 ---
 

@@ -54,13 +54,17 @@ def _cluster(keys, sim) -> list[list[int]]:
 def assign_speakers(utterances: list[Utterance], audio: np.ndarray, model_dir: Path) -> dict[tuple[int, str], str]:
     """回傳 {(段, 段內編號): 整場編號}。audio 是整份錄音（16 kHz 單聲道）。"""
     from speechbrain.inference.speaker import EncoderClassifier
+    from speechbrain.utils.fetching import LocalStrategy
 
     spans = defaultdict(list)
     for u in utterances:
         spans[(u.segment, u.speaker)].append((u.start, u.end))
     talk = {k: sum(b - a for a, b in ivs) for k, ivs in spans.items()}
-    encoder = EncoderClassifier.from_hparams(source=str(model_dir), savedir=str(model_dir),
-                                             run_opts={"device": "cuda:0"})
+    # pretrained_path 指向本機資料夾，避免 speechbrain 連網下載；以複製取代捷徑（Windows 建立捷徑需要管理員權限）
+    model_dir = str(model_dir.resolve())
+    encoder = EncoderClassifier.from_hparams(source=model_dir, savedir=model_dir,
+                                             overrides={"pretrained_path": model_dir},
+                                             local_strategy=LocalStrategy.COPY, run_opts={"device": "cuda:0"})
     try:
         main_keys, main_embs, short = [], [], {}
         for key, ivs in sorted(spans.items()):

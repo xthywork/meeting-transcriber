@@ -1,6 +1,6 @@
 [project]
 name = "meeting-transcriber"
-version = "0.2.0"
+version = "0.3.0"
 description = "在本機將多人會議錄音轉為標註說話人的逐字稿（使用 MOSS-Transcribe-Diarize）"
 readme = "README.md"
 license = "Apache-2.0"
@@ -13,6 +13,7 @@ classifiers = [
     "Environment :: GPU :: NVIDIA CUDA",
     "Natural Language :: Chinese (Simplified)",
     "Natural Language :: Chinese (Traditional)",
+    "Operating System :: Microsoft :: Windows",
     "Operating System :: POSIX :: Linux",
     "Intended Audience :: End Users/Desktop",
     "Programming Language :: Python :: 3",
