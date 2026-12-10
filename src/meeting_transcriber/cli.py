@@ -190,6 +190,17 @@ def _check_writable(folder: Path) -> bool:
         return False
 
 
+def _save(path: Path, text: str):
+    """先寫入同資料夾的暫存檔，完成後才取代目標檔；寫入失敗時既有檔案保持原狀。"""
+    tmp = path.with_name(f".{path.name}.tmp")
+    try:
+        tmp.write_text(text, encoding="utf-8", newline="\n")    # 各系統輸出一致：UTF-8、LF 換行
+        os.replace(tmp, path)
+    except OSError as e:
+        tmp.unlink(missing_ok=True)
+        sys.exit(f"無法寫入逐字稿（{e.strerror or type(e).__name__}）：{path}")
+
+
 def main():
     for stream in (sys.stdout, sys.stderr):      # 不論系統預設編碼，畫面輸出一律使用 UTF-8
         stream.reconfigure(encoding="utf-8", errors="replace")
@@ -296,7 +307,7 @@ def _run(args):
             starts.setdefault(u.segment, u.start)
         names = {(u.segment, u.speaker): f"{u.speaker}@{fmt_time(starts[u.segment])}" for u in utterances}
         speakers = "未完成跨段說話人對應"
-    output.write_text(format_transcript(utterances, names), encoding="utf-8", newline="\n")   # 各系統輸出一致
+    _save(output, format_transcript(utterances, names))
     log(f"完成：{output}（共 {(time.time() - t0) / 60:.1f} 分鐘，{speakers}，顯示記憶體峰值 {peak:.1f} GB）")
 
 
