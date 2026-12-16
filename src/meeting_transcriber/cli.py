@@ -28,11 +28,11 @@ SHORT_HELP = f"""用法：mtr 錄音檔 [輸出檔] [選項]
                指定資料夾時存到該資料夾的 <錄音檔名>.md；檔案已存在時會先詢問是否覆蓋
 
   -m 模式      每段長度：{' / '.join(f'{k}（{v} 分）' for k, v in MODES.items())}，或分鐘數；未指定時依顯示記憶體自動選擇
-  -v GB        顯示記憶體用量上限；未指定時以總量的 {VRAM_SHARE:.0%} 估算
+  -r GB        顯示記憶體用量上限；未指定時以總量的 {VRAM_SHARE:.0%} 估算
   -p 段數      同時轉錄的段數；未指定時依顯示記憶體估算
   -h           顯示簡短說明
   -help        顯示詳細說明
-  -V           顯示版本
+  -v           顯示版本
 
   選項可放在錄音檔與輸出檔的前面、中間或後面。
 """
@@ -90,7 +90,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 顯示記憶體估算（詳見 README）：
   同時轉錄段數 =（可用量 − 保留 0.6 GB − 權重 1.69 GB）÷ 每段用量，無條件捨去
-  可用量：指定 -v 時為 -v；未指定時為顯示卡總量 × {VRAM_SHARE:.0%}。
+  可用量：指定 -r 時為 -r；未指定時為顯示卡總量 × {VRAM_SHARE:.0%}。
   每段用量以最長一段（段長 + {TOLERANCE} 秒）估算。
   未指定 -m 時，從 high 依序往下，選擇第一個可同時轉錄至少 {AUTO_MIN_BATCH} 段的段長。
   指定 -p 時即同時轉錄該段數，容納不下時會顯示錯誤；未指定 -m 時改選可容納 -p 段的最長段長。
@@ -102,7 +102,7 @@ def build_parser() -> argparse.ArgumentParser:
   mtr 會議.m4a                     存為目前資料夾的 會議.md
   mtr 會議.m4a 紀錄/週會.md        存為 紀錄/週會.md
   mtr 會議.m4a -m fast
-  mtr -m 7 -v 10 會議.m4a 紀錄/
+  mtr -m 7 -r 10 會議.m4a 紀錄/
   mtr 會議.m4a 週會.md -m low -p 4""")
     ap._positionals.title = "參數"
     ap._optionals.title = "選項"
@@ -112,7 +112,7 @@ def build_parser() -> argparse.ArgumentParser:
     add_arguments(ap)
     ap.add_argument("-h", action=_ShortHelp)
     ap.add_argument("-help", "--help", action="help", help="顯示詳細說明")
-    ap.add_argument("-V", "--version", action="version", version=f"mtr {__version__}", help="顯示版本")
+    ap.add_argument("-v", "-V", "--version", action="version", version=f"mtr {__version__}", help="顯示版本")
     return ap
 
 
@@ -144,7 +144,7 @@ def choose_segment(cfg, mem, budget: float) -> tuple[float, int, str]:
         batch = mem.batch_size(minutes * 60 + TOLERANCE, budget)
         if cfg.parallel:
             sys.exit(f"顯示記憶體不足：{budget:.1f} GB 在每段 {minutes} 分鐘時最多同時轉錄 {batch} 段，"
-                     f"無法同時轉錄 {cfg.parallel} 段；請減少 -p、調高 -v，或以 -m 指定 1~2 分鐘")
+                     f"無法同時轉錄 {cfg.parallel} 段；請減少 -p、調高 -r，或以 -m 指定 1~2 分鐘")
         if batch == 0:
             sys.exit(f"顯示記憶體不足：{budget:.1f} GB 最長只能容納 {mem.max_seconds(budget) / 60:.1f} 分鐘的一段，"
                      "請以 -m 指定更短的分鐘數")
@@ -158,10 +158,10 @@ def choose_segment(cfg, mem, budget: float) -> tuple[float, int, str]:
     batch = mem.batch_size(longest, budget)
     if batch == 0:
         sys.exit(f"顯示記憶體不足：{budget:.1f} GB 最長只能容納 {mem.max_seconds(budget) / 60:.1f} 分鐘的一段，"
-                 "請以 -m 指定更短的分鐘數或調高 -v")
+                 "請以 -m 指定更短的分鐘數或調高 -r")
     if cfg.parallel and cfg.parallel > batch:
         sys.exit(f"顯示記憶體不足：{budget:.1f} GB 在每段 {cfg.minutes:g} 分鐘時最多同時轉錄 {batch} 段，"
-                 f"無法同時轉錄 {cfg.parallel} 段；請減少 -p、調高 -v，或以 -m 選擇較短的段長")
+                 f"無法同時轉錄 {cfg.parallel} 段；請減少 -p、調高 -r，或以 -m 選擇較短的段長")
     if cfg.minutes > VERIFIED_MINUTES:
         log(f"⚠ 每段 {cfg.minutes:g} 分鐘超過已驗證的 {VERIFIED_MINUTES} 分鐘，可能遺漏後段內容")
     name = next((k for k, v in MODES.items() if v == cfg.minutes), None)
@@ -258,7 +258,7 @@ def _run(args):
     else:
         budget = min(cfg.max_vram_gb, total_vram)
         if cfg.max_vram_gb > total_vram:
-            log(f"⚠ -v {cfg.max_vram_gb:g} 超過顯示卡總量 {total_vram:.1f} GB，改以總量為上限")
+            log(f"⚠ -r {cfg.max_vram_gb:g} 超過顯示卡總量 {total_vram:.1f} GB，改以總量為上限")
         torch.cuda.set_per_process_memory_fraction(budget / total_vram)
         vram_note = f"上限 {budget:.1f} GB"
     seconds, batch, why = choose_segment(cfg, mem, budget)
@@ -283,13 +283,13 @@ def _run(args):
     try:
         transcriber = Transcriber(asr_dir, mem, log=log)
     except torch.cuda.OutOfMemoryError:
-        sys.exit("顯示記憶體不足，無法載入模型：請調高 -v 或關閉其他使用顯示卡的程式")
+        sys.exit("顯示記憶體不足，無法載入模型：請調高 -r 或關閉其他使用顯示卡的程式")
     try:
         utterances = transcriber.transcribe(lambda s, e: read_segment(args.audio, s, e),
                                             list(zip(cuts, cuts[1:])), batch)
         peak = torch.cuda.max_memory_allocated() / GIB
     except torch.cuda.OutOfMemoryError:
-        sys.exit("顯示記憶體不足：請關閉其他使用顯示卡的程式、調高 -v，或以 -m 選擇較短的段長")
+        sys.exit("顯示記憶體不足：請關閉其他使用顯示卡的程式、調高 -r，或以 -m 選擇較短的段長")
     except subprocess.CalledProcessError:
         sys.exit(f"轉錄時無法讀取錄音檔：{args.audio}")
     finally:

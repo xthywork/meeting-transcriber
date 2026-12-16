@@ -15,7 +15,7 @@ MODES = {"high": 15, "mid": 10, "low": 5, "fast": 3}
 TOLERANCE = 30          # 切點可前後移動的秒數，在範圍內選擇最長的停頓
 AUTO_MIN_BATCH = 3      # 自動選擇：選第一個可同時轉錄至少 3 段的段長
 VERIFIED_MINUTES = 15   # 已驗證的最長段長；更長時可能遺漏後段內容
-VRAM_SHARE = 0.8        # 未指定 -v 時，以顯示卡總量的 80% 估算
+VRAM_SHARE = 0.8        # 未指定 -r 時，以顯示卡總量的 80% 估算
 
 
 @dataclass(frozen=True)
@@ -61,7 +61,7 @@ def add_arguments(ap: argparse.ArgumentParser):
                     help=f"每段長度：{modes}，或分鐘數（例如 -m 7）。切點選在 ±{TOLERANCE} 秒內最長的停頓。"
                          f"未指定時依顯示記憶體自動選擇：從 high 依序往下，選第一個可同時轉錄至少\u00a0{AUTO_MIN_BATCH}\u00a0段的段長。"
                          "段越短速度越快，但同一說話人越容易被分成多個編號。環境變數 MTR_MODE")
-    ap.add_argument("-v", "--max-vram", metavar="GB",
+    ap.add_argument("-r", "--max-vram", metavar="GB",
                     help="顯示記憶體用量上限（GB），並以此估算同時轉錄的段數。"
                          f"未指定時以顯示卡總量的 {VRAM_SHARE * 100:.0f}%% 估算。環境變數 MTR_MAX_VRAM_GB")
     ap.add_argument("-p", "--parallel", metavar="段數",
@@ -77,7 +77,7 @@ def load_settings(args: argparse.Namespace) -> Settings:
         return (arg, flag) if arg else (_env(env), env)
 
     mode_raw, mode_name = pick(args.mode, "-m", "MTR_MODE")
-    vram_raw, vram_name = pick(args.max_vram, "-v", "MTR_MAX_VRAM_GB")
+    vram_raw, vram_name = pick(args.max_vram, "-r", "MTR_MAX_VRAM_GB")
     parallel_raw, parallel_name = pick(args.parallel, "-p", "MTR_PARALLEL")
     silence_raw, silence_name = pick(args.min_silence, "--min-silence", "MTR_MIN_SILENCE")
 
