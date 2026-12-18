@@ -10,6 +10,7 @@ import warnings
 from pathlib import Path
 
 from . import __version__
+from .memory import FREE_RESERVED_GIB, OUTPUT_TOKENS_PER_SECOND, RESERVED_GIB
 from .config import (HIGH_MIN_GIB, IS_SOURCE_INSTALL, MODES, TOLERANCE, VERIFIED_MINUTES, WEIGHTS_DIR, add_arguments,
                      load_settings)
 
@@ -90,8 +91,9 @@ def build_parser() -> argparse.ArgumentParser:
   段長建議不超過 {VERIFIED_MINUTES} 分鐘：實測 20 分鐘容易連續重複而需重新轉錄、30 分鐘會遺漏結尾。
 
 顯示記憶體估算（詳見 README）：
-  同時轉錄段數 =（可用量 − 保留 0.6 GB − 權重 1.69 GB）÷ 每段用量，無條件捨去
-  可用量：指定 -r 時為 -r；未指定時為啟動時顯示卡的剩餘空間。
+  同時轉錄段數 =（可用量 − 保留 − 權重 1.69 GB）÷ 每段用量，無條件捨去
+  可用量與保留：指定 -r 時為 -r 與 0.6 GB；
+  未指定時為啟動時顯示卡的剩餘空間與 0.3 GB（CUDA 執行環境已從剩餘空間扣除）。
   每段用量以最長一段（段長 + {TOLERANCE} 秒）估算。
   未指定 -m 時，可用量 {HIGH_MIN_GIB} GB 以上用 high，不足時用 mid，容納不下 mid 時用 fast；段數為可容納的最大值。
   指定 -p 時即同時轉錄該段數，容納不下時會顯示錯誤；未指定 -m 時改選可容納 -p 段的最長段長。
@@ -131,24 +133,23 @@ def format_transcript(utterances, names) -> str:
     return "\n".join(lines) + "\n"
 
 
-def choose_segment(cfg, mem, budget: float) -> tuple[float, int, str]:
+def choose_segment(cfg, mem, budget: float, reserved: float = RESERVED_GIB) -> tuple[float, int, str]:
     """回傳 (每段秒數, 同時轉錄段數, 說明)。"""
-    from .memory import OUTPUT_TOKENS_PER_SECOND
     if cfg.minutes is None:
         need = cfg.parallel or 1
         modes = list(MODES.items())
         if budget < HIGH_MIN_GIB:            # 顯示記憶體較少時，以 mid 同時轉錄多段比 high 單段快
             modes = modes[1:]
         for name, minutes in modes:
-            batch = mem.batch_size(minutes * 60 + TOLERANCE, budget)
+            batch = mem.batch_size(minutes * 60 + TOLERANCE, budget, reserved)
             if batch >= need:
                 return minutes * 60, cfg.parallel or batch, f"依顯示記憶體自動選擇 {name}"
         minutes = min(MODES.values())
-        batch = mem.batch_size(minutes * 60 + TOLERANCE, budget)
+        batch = mem.batch_size(minutes * 60 + TOLERANCE, budget, reserved)
         if cfg.parallel and batch:
             sys.exit(f"顯示記憶體不足：{budget:.1f} GB 在每段 {minutes} 分鐘時最多同時轉錄 {batch} 段，"
                      f"無法同時轉錄 {cfg.parallel} 段；請減少 -p、調高 -r，或以 -m 指定更短的分鐘數")
-        sys.exit(f"顯示記憶體不足：{budget:.1f} GB 最長只能容納 {mem.max_seconds(budget) / 60:.1f} 分鐘的一段，"
+        sys.exit(f"顯示記憶體不足：{budget:.1f} GB 最長只能容納 {mem.max_seconds(budget, reserved) / 60:.1f} 分鐘的一段，"
                  "請以 -m 指定更短的分鐘數")
 
     seconds = cfg.minutes * 60
@@ -156,9 +157,9 @@ def choose_segment(cfg, mem, budget: float) -> tuple[float, int, str]:
     if mem.total_tokens(longest) > mem.context_tokens:
         max_minutes = mem.context_tokens / (mem.input_tokens_per_second + OUTPUT_TOKENS_PER_SECOND) / 60
         sys.exit(f"每段 {cfg.minutes:g} 分鐘超過模型單次可處理的長度（約 {max_minutes:.0f} 分鐘）")
-    batch = mem.batch_size(longest, budget)
+    batch = mem.batch_size(longest, budget, reserved)
     if batch == 0:
-        sys.exit(f"顯示記憶體不足：{budget:.1f} GB 最長只能容納 {mem.max_seconds(budget) / 60:.1f} 分鐘的一段，"
+        sys.exit(f"顯示記憶體不足：{budget:.1f} GB 最長只能容納 {mem.max_seconds(budget, reserved) / 60:.1f} 分鐘的一段，"
                  "請以 -m 指定更短的分鐘數、關閉其他使用顯示卡的程式，或調高 -r")
     if cfg.parallel and cfg.parallel > batch:
         sys.exit(f"顯示記憶體不足：{budget:.1f} GB 在每段 {cfg.minutes:g} 分鐘時最多同時轉錄 {batch} 段，"
@@ -255,15 +256,15 @@ def _run(args):
     total_vram = torch.cuda.get_device_properties(0).total_memory / GIB
     free = torch.cuda.mem_get_info()[0] / GIB
     if cfg.max_vram_gb is None:
-        budget = free
+        budget, reserved = free, FREE_RESERVED_GIB
         vram_note = f"以剩餘空間 {free:.1f} GB 估算（總量 {total_vram:.1f} GB）"
     else:
-        budget = min(cfg.max_vram_gb, total_vram)
+        budget, reserved = min(cfg.max_vram_gb, total_vram), RESERVED_GIB
         if cfg.max_vram_gb > total_vram:
             log(f"⚠ -r {cfg.max_vram_gb:g} 超過顯示卡總量 {total_vram:.1f} GB，改以總量為上限")
         torch.cuda.set_per_process_memory_fraction(budget / total_vram)
         vram_note = f"上限 {budget:.1f} GB"
-    seconds, batch, why = choose_segment(cfg, mem, budget)
+    seconds, batch, why = choose_segment(cfg, mem, budget, reserved)
     longest = seconds + TOLERANCE
     log(f"{why}：每段 {seconds / 60:g} 分鐘（±{TOLERANCE} 秒），同時轉錄 {batch} 段；"
         f"顯示記憶體{vram_note}，預估峰值 {mem.peak_gib(longest, batch):.1f} GB")

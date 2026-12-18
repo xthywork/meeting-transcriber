@@ -1,6 +1,6 @@
 [project]
 name = "meeting-transcriber"
-version = "0.5.0"
+version = "0.6.0"
 description = "在本機將多人會議錄音轉為標註說話人的逐字稿（使用 MOSS-Transcribe-Diarize）"
 readme = "README.md"
 license = "Apache-2.0"

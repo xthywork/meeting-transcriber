@@ -5,7 +5,7 @@ import pytest
 
 from meeting_transcriber.cli import choose_segment
 from meeting_transcriber.config import MODES, TOLERANCE
-from meeting_transcriber.memory import MemoryModel
+from meeting_transcriber.memory import FREE_RESERVED_GIB, MemoryModel
 
 # MOSS-Transcribe-Diarize 0.9B 的實際參數（from_model_dir 讀出來的值）
 MEM = MemoryModel(weights_gib=1.69, input_tokens_per_second=13.3, kv_bytes_per_token=112 * 1024,
@@ -73,3 +73,9 @@ def test_readme_table(minutes):
 def test_readme_table_auto_choice(r):
     seconds, batch, _ = choose_segment(cfg(), MEM, r)
     assert (seconds, batch) == (AUTO[r] * 60, TABLE[AUTO[r]][R_COLUMNS.index(r)])
+
+
+def test_free_space_reserves_less():
+    # 以剩餘空間估算時 CUDA context 已扣除，只保留 0.3 GB：13.9 GB 在 high 可多容納一段
+    assert choose_segment(cfg(), MEM, 13.9)[1] == 3
+    assert choose_segment(cfg(), MEM, 13.9, FREE_RESERVED_GIB)[1] == 4
