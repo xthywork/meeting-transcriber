@@ -82,7 +82,7 @@ NVIDIA 驅動程式需自行安裝。
 - 已安裝過時再執行一次，會更新至最新版本。
 
 <details>
-<summary><strong>手動安裝</strong></summary>
+<summary><h3>手動安裝</h3></summary>
 
 **Linux**
 
@@ -134,7 +134,7 @@ NVIDIA 驅動程式需自行安裝。
 | 聲紋模型 ECAPA-TDNN | 判斷不同段的聲音是否屬於同一人 | 約 80 MB | [speechbrain/spkrec-ecapa-voxceleb](https://huggingface.co/speechbrain/spkrec-ecapa-voxceleb) |
 
 <details>
-<summary><strong>檔案存放位置</strong></summary>
+<summary><h3>檔案存放位置</h3></summary>
 
 | 內容 | 位置 |
 |---|---|
@@ -149,7 +149,7 @@ NVIDIA 驅動程式需自行安裝。
 </details>
 
 <details>
-<summary><strong>搬移與移除</strong></summary>
+<summary><h3>搬移與移除</h3></summary>
 
 - **搬移**：`mtr` 直接執行專案資料夾內的程式碼，安裝後請勿移動或重新命名專案資料夾。
   - 需要搬移時，搬移後在新位置重新執行 `uv tool install -e <專案資料夾> --python 3.12`。
@@ -284,7 +284,7 @@ mtr -m fast -p 4 會議.m4a ./紀錄/     # 每段 5 分鐘，同時轉錄 4 段
 ## 常見問題
 
 <details>
-<summary><strong>出現「顯示記憶體不足」時該怎麼做？</strong></summary>
+<summary><h4>出現「顯示記憶體不足」時該怎麼做？</h4></summary>
 
 訊息會說明目前的限制與建議的調整方式。可以：
 
@@ -295,7 +295,7 @@ mtr -m fast -p 4 會議.m4a ./紀錄/     # 每段 5 分鐘，同時轉錄 4 段
 </details>
 
 <details>
-<summary><strong>逐字稿出現只有一兩句話的 Pxx？</strong></summary>
+<summary><h4>逐字稿出現只有一兩句話的 Pxx？</h4></summary>
 
 - 某人在某一段只說了很短的話時，聲紋不足以辨認，會被視為新的說話人。
 - 改用 `-m high` 可以減少這種情況。
@@ -303,14 +303,14 @@ mtr -m fast -p 4 會議.m4a ./紀錄/     # 每段 5 分鐘，同時轉錄 4 段
 </details>
 
 <details>
-<summary><strong>出現「找不到 mtr」？</strong></summary>
+<summary><h4>出現「找不到 mtr」？</h4></summary>
 
 執行 `uv tool update-shell`，關閉終端機後重新開啟。
 
 </details>
 
 <details>
-<summary><strong>是否支援沒有 NVIDIA 顯示卡的電腦？</strong></summary>
+<summary><h4>是否支援沒有 NVIDIA 顯示卡的電腦？</h4></summary>
 
 目前僅支援配備 NVIDIA 顯示卡的 Linux 與 Windows 電腦。
 
