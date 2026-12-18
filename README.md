@@ -81,8 +81,30 @@ NVIDIA 驅動程式需自行安裝。
 - 要放在其他位置時，先將環境變數 `MTR_DIR` 設為該資料夾再執行。
 - 已安裝過時再執行一次，會更新至最新版本。
 
+### 更新
+
+- **自動更新**：下載最新版並重新安裝，相依套件有變動時一併更新。
+
+  ```bash
+  mtr --update
+  ```
+
+- **手動更新**：重新執行一鍵安裝的指令。
+  - 若在專案資料夾內自行執行 `git pull`，之後需再執行 `uv tool install -e <專案資料夾> --python 3.12 --reinstall-package meeting-transcriber`，版本資訊與相依套件才會更新。
+
+### 模型
+
+- 第一次執行時會自動下載兩個模型（共約 1.9 GB），之後不需再下載。
+- 下載過程會顯示進度；中斷後重新執行會從中斷處繼續。
+- 設定 Hugging Face 的 `HF_TOKEN` 環境變數可提高下載速率上限。
+
+| 模型 | 用途 | 大小 | 下載來源 |
+|---|---|---|---|
+| 轉錄模型 MOSS-Transcribe-Diarize | 將語音轉為文字，並區分同一段內的說話人 | 約 1.8 GB | [OpenMOSS-Team/MOSS-Transcribe-Diarize](https://huggingface.co/OpenMOSS-Team/MOSS-Transcribe-Diarize) |
+| 聲紋模型 ECAPA-TDNN | 判斷不同段的聲音是否屬於同一人 | 約 80 MB | [speechbrain/spkrec-ecapa-voxceleb](https://huggingface.co/speechbrain/spkrec-ecapa-voxceleb) |
+
 <details>
-<summary><h3>手動安裝</h3></summary>
+<summary><strong>手動安裝</strong></summary>
 
 **Linux**
 
@@ -122,19 +144,8 @@ NVIDIA 驅動程式需自行安裝。
 
 </details>
 
-### 模型
-
-- 第一次執行時會自動下載兩個模型（共約 1.9 GB），之後不需再下載。
-- 下載過程會顯示進度；中斷後重新執行會從中斷處繼續。
-- 設定 Hugging Face 的 `HF_TOKEN` 環境變數可提高下載速率上限。
-
-| 模型 | 用途 | 大小 | 下載來源 |
-|---|---|---|---|
-| 轉錄模型 MOSS-Transcribe-Diarize | 將語音轉為文字，並區分同一段內的說話人 | 約 1.8 GB | [OpenMOSS-Team/MOSS-Transcribe-Diarize](https://huggingface.co/OpenMOSS-Team/MOSS-Transcribe-Diarize) |
-| 聲紋模型 ECAPA-TDNN | 判斷不同段的聲音是否屬於同一人 | 約 80 MB | [speechbrain/spkrec-ecapa-voxceleb](https://huggingface.co/speechbrain/spkrec-ecapa-voxceleb) |
-
 <details>
-<summary><h3>檔案存放位置</h3></summary>
+<summary><strong>檔案存放位置</strong></summary>
 
 | 內容 | 位置 |
 |---|---|
@@ -149,7 +160,7 @@ NVIDIA 驅動程式需自行安裝。
 </details>
 
 <details>
-<summary><h3>搬移與移除</h3></summary>
+<summary><strong>搬移與移除</strong></summary>
 
 - **搬移**：`mtr` 直接執行專案資料夾內的程式碼，安裝後請勿移動或重新命名專案資料夾。
   - 需要搬移時，搬移後在新位置重新執行 `uv tool install -e <專案資料夾> --python 3.12`。
@@ -157,17 +168,6 @@ NVIDIA 驅動程式需自行安裝。
   - uv 會保留下載過的套件以加快日後安裝；如需釋放空間，執行 `uv cache prune`。
 
 </details>
-
-### 更新
-
-- **自動更新**：下載最新版並重新安裝，相依套件有變動時一併更新。
-
-  ```bash
-  mtr --update
-  ```
-
-- **手動更新**：重新執行一鍵安裝的指令。
-  - 若在專案資料夾內自行執行 `git pull`，之後需再執行 `uv tool install -e <專案資料夾> --python 3.12 --reinstall-package meeting-transcriber`，版本資訊與相依套件才會更新。
 
 ---
 
@@ -228,7 +228,8 @@ mtr -m 7 -r 10 會議.m4a ./逐字稿.md    # 每段 7 分鐘，顯示記憶體�
 mtr -m fast -p 4 會議.m4a ./紀錄/     # 每段 5 分鐘，同時轉錄 4 段，存到 ./紀錄/會議.md
 ```
 
-### `-m` 速度與準確度
+<details>
+<summary><strong><code>-m</code> 速度與準確度</strong></summary>
 
 `mtr` 會將錄音切成多段，再同時轉錄多段以加快速度。`-m` 設定每段的長度：
 
@@ -258,7 +259,10 @@ mtr -m fast -p 4 會議.m4a ./紀錄/     # 每段 5 分鐘，同時轉錄 4 段
   - 每段 20 分鐘時，模型容易進入死迴圈（連續重複同一個字），程式會調整參數重新轉錄，仍失敗才將該段切成 2 段再轉錄，總時間約增加 3 倍。
   - 每段 30 分鐘時，模型會提早結束，遺漏段落結尾數分鐘的內容，且不會顯示提示。
 
-### `-r` 顯示記憶體
+</details>
+
+<details>
+<summary><strong><code>-r</code> 顯示記憶體</strong></summary>
 
 `-r` 設定 `mtr` 最多使用多少顯示記憶體（GB），程式會依這個數值計算可以同時轉錄幾段。
 
@@ -269,7 +273,10 @@ mtr -m fast -p 4 會議.m4a ./紀錄/     # 每段 5 分鐘，同時轉錄 4 段
 - 指定的數值超過顯示卡總量時，以總量為準。
 - 執行中若其他程式臨時占用，導致顯示記憶體不足，`mtr` 會自動將同時轉錄的段數減半並繼續執行。
 
-### `-p` 同時轉錄段數
+</details>
+
+<details>
+<summary><strong><code>-p</code> 同時轉錄段數</strong></summary>
 
 `-p` 設定一次同時轉錄幾段。段數越多速度越快，但需要的顯示記憶體也越多：
 模型本身約 1.7 GB，每多轉錄一段，`high` 約多 2.9 GB、`mid` 約 2.0 GB、`fast` 約 1.1 GB。
@@ -279,12 +286,14 @@ mtr -m fast -p 4 會議.m4a ./紀錄/     # 每段 5 分鐘，同時轉錄 4 段
   - 有指定 `-m` 時：容納不下會顯示錯誤，並說明最多可以同時轉錄幾段。
   - 沒指定 `-m` 時：自動選擇可容納 4 段的最長段長，例如 `high` 放不下 4 段就改用 `mid`。
 
+</details>
+
 ---
 
 ## 常見問題
 
 <details>
-<summary><h4>出現「顯示記憶體不足」時該怎麼做？</h4></summary>
+<summary><strong>出現「顯示記憶體不足」時該怎麼做？</strong></summary>
 
 訊息會說明目前的限制與建議的調整方式。可以：
 
@@ -295,7 +304,7 @@ mtr -m fast -p 4 會議.m4a ./紀錄/     # 每段 5 分鐘，同時轉錄 4 段
 </details>
 
 <details>
-<summary><h4>逐字稿出現只有一兩句話的 Pxx？</h4></summary>
+<summary><strong>逐字稿出現只有一兩句話的 Pxx？</strong></summary>
 
 - 某人在某一段只說了很短的話時，聲紋不足以辨認，會被視為新的說話人。
 - 改用 `-m high` 可以減少這種情況。
@@ -303,14 +312,14 @@ mtr -m fast -p 4 會議.m4a ./紀錄/     # 每段 5 分鐘，同時轉錄 4 段
 </details>
 
 <details>
-<summary><h4>出現「找不到 mtr」？</h4></summary>
+<summary><strong>出現「找不到 mtr」？</strong></summary>
 
 執行 `uv tool update-shell`，關閉終端機後重新開啟。
 
 </details>
 
 <details>
-<summary><h4>是否支援沒有 NVIDIA 顯示卡的電腦？</h4></summary>
+<summary><strong>是否支援沒有 NVIDIA 顯示卡的電腦？</strong></summary>
 
 目前僅支援配備 NVIDIA 顯示卡的 Linux 與 Windows 電腦。
 
