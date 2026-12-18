@@ -41,6 +41,8 @@ def main():
     ap.add_argument("--tokens", type=int, default=500)
     ap.add_argument("--start", type=float, default=0)
     args = ap.parse_args()
+    if args.tokens < 2:
+        ap.error("--tokens 至少為 2（每步時間以第 2 字之後計算）")
 
     model_dir, _ = ensure_weights(WEIGHTS_DIR)
     tr = Transcriber(model_dir, MemoryModel.from_model_dir(model_dir), log=print)

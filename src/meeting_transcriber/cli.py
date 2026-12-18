@@ -97,9 +97,9 @@ def build_parser() -> argparse.ArgumentParser:
         epilog=f"""每段長度與速度（2 小時會議，未指定 -r、-p，顯示卡未被其他程式占用）：
   段越短，可同時轉錄的段數越多、速度越快；但每段內各人的語音較少，
   跨段對應說話人時較容易將同一人分成多個編號。
-  RTX 3060 12 GB：high 15 分約 11 分鐘、mid 10 分約 8 分鐘、fast 5 分約 5 分鐘。
-  RTX 5070 Ti 16 GB：high 15 分約 8 分鐘、mid 10 分約 6 分鐘、fast 5 分約 3 分鐘。
-  段長建議不超過 {VERIFIED_MINUTES} 分鐘：實測 20 分鐘容易連續重複而需重新轉錄、30 分鐘會遺漏結尾。
+  RTX 3060 12 GB（0.8.0 加速前）：high 15 分約 11 分鐘、mid 10 分約 8 分鐘、fast 5 分約 5 分鐘。
+  RTX 5070 Ti 16 GB：high 15 分約 4.5 分鐘、mid 10 分約 3.5 分鐘、fast 5 分約 2 分鐘。
+  段長建議不超過 {VERIFIED_MINUTES} 分鐘：更長的段尚未充分驗證，且同時轉錄的段數較少、總時間反而較長；實測 30 分鐘會遺漏結尾。
 
 顯示記憶體估算：
   同時轉錄段數 =（可用量 − 保留 − 權重 1.69 GB）÷ 每段用量，無條件捨去
@@ -179,7 +179,7 @@ def choose_segment(cfg, mem, budget: float, reserved: float = RESERVED_GIB) -> t
         sys.exit(f"顯示記憶體不足：{budget:.1f} GB 在每段 {cfg.minutes:g} 分鐘時最多同時轉錄 {batch} 段，"
                  f"無法同時轉錄 {cfg.parallel} 段；請減少 -p、調高 -r，或以 -m 選擇較短的段長")
     if cfg.minutes > VERIFIED_MINUTES:
-        log(f"⚠ 每段 {cfg.minutes:g} 分鐘超過已驗證的 {VERIFIED_MINUTES} 分鐘，實測 20 分鐘容易連續重複而需重新轉錄、30 分鐘會遺漏結尾")
+        log(f"⚠ 每段 {cfg.minutes:g} 分鐘超過已驗證的 {VERIFIED_MINUTES} 分鐘，品質尚未充分驗證；實測 30 分鐘會遺漏結尾")
     name = next((k for k, v in MODES.items() if v == cfg.minutes), None)
     return seconds, cfg.parallel or batch, (f"指定 {name}" if name else "指定分鐘數")
 

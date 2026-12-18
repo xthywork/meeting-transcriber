@@ -14,7 +14,7 @@ WEIGHTS_DIR = PROJECT_DIR / "weights"   # 模型權重與下載暫存一律放�
 MODES = {"high": 15, "mid": 10, "fast": 5}
 TOLERANCE = 30          # 切點可前後移動的秒數，在範圍內選擇最長的停頓
 HIGH_MIN_GIB = 7        # 自動選擇：可用量不足 7 GB 時不選 high，從 mid 開始
-VERIFIED_MINUTES = 15   # 已驗證的最長段長；實測 20 分鐘容易連續重複、30 分鐘會遺漏結尾
+VERIFIED_MINUTES = 15   # 已驗證的最長段長；實測 30 分鐘會遺漏結尾
 
 
 @dataclass(frozen=True)

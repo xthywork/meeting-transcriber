@@ -23,7 +23,13 @@ REPETITION_PENALTY = 1.0
 RETRY_REPETITION_PENALTY = 1.05
 MAX_SPLIT_DEPTH = 2          # 重新轉錄仍失敗時切半，最多兩層（最短約為原段長的 1/4）
 _UTTERANCE = re.compile(r"\[([\d.]+)\]\[(S\d+)\](.*?)\[([\d.]+)\]", re.S)
-_REPEAT = re.compile(r"(\S{1,4}?)(?:[\s，,、。]*\1){9,}")      # 同一字/詞連續重複 10 次
+# 同一字/詞（1–4 字，不含標點）在一句之內連續重複 30 次才視為模型卡住。
+# 正常的附和、口吃常連續 5–9 次，曾有實際連說 10 次被誤判而整段重新轉錄；
+# 真正卡住時通常一路重複到輸出上限，另由 hit_limit 判斷。
+REPEAT_LIMIT = 30
+_SEP = r"\s，,、。！!？?…；;：:"
+_REPEAT = re.compile(rf"([^{_SEP}]{{1,4}}?)(?:[{_SEP}]*\1){{{REPEAT_LIMIT - 1},}}")
+_MARKER = re.compile(r"\[[\d.]+\]|\[S\d+\]")      # 時間戳與說話人標記
 
 
 @dataclass
@@ -38,9 +44,10 @@ class Utterance:
 def failure_reason(text: str, hit_limit: bool) -> str | None:
     if hit_limit:
         return "輸出用完上限（可能卡住）"
-    m = _REPEAT.search(_UTTERANCE.sub(r"\3", text))
-    if m:
-        return f"「{m.group(1)}」連續重複 10 次以上"
+    for piece in _MARKER.split(text):       # 逐句檢查，不同句（含不同說話人）的重複不累加
+        m = _REPEAT.search(piece)
+        if m:
+            return f"「{m.group(1)}」連續重複 {REPEAT_LIMIT} 次以上"
     return None
 
 
@@ -121,10 +128,12 @@ class Transcriber:
             try:
                 outs = self._generate([j["audio"] for j in group], penalty)
             except torch.cuda.OutOfMemoryError:
-                torch.cuda.empty_cache()
-                if batch == 1:
+                if len(group) == 1:
                     raise
-                batch = max(1, batch // 2)
+                outs = None
+            if outs is None:
+                torch.cuda.empty_cache()    # 在 except 之外：錯誤物件釋放後，失敗那次的記憶體才會真正釋放
+                batch = max(1, len(group) // 2)     # 以實際段數減半，避免剩餘段數較少時重試相同的批次
                 self.log(f"  ⚠ 顯示記憶體不足，改為同時轉錄 {batch} 段")
                 continue
             for j, (text, hit_limit) in zip(group, outs):
