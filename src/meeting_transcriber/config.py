@@ -11,17 +11,15 @@ IS_SOURCE_INSTALL = (PROJECT_DIR / "pyproject.toml").exists()   # 以 uv tool in
 WEIGHTS_DIR = PROJECT_DIR / "weights"   # 模型權重與下載暫存一律放在專案資料夾內
 
 # 每段長度（分鐘），由長到短；自動選擇時依此順序
-MODES = {"high": 15, "mid": 10, "low": 5, "fast": 3}
+MODES = {"high": 15, "mid": 10, "fast": 5}
 TOLERANCE = 30          # 切點可前後移動的秒數，在範圍內選擇最長的停頓
-AUTO_MIN_BATCH = 3      # 自動選擇：選第一個可同時轉錄至少 3 段的段長
-VERIFIED_MINUTES = 15   # 已驗證的最長段長；更長時可能遺漏後段內容
-VRAM_SHARE = 0.8        # 未指定 -r 時，以顯示卡總量的 80% 估算
+VERIFIED_MINUTES = 15   # 已驗證的最長段長；實測 20 分鐘容易連續重複、30 分鐘會遺漏結尾
 
 
 @dataclass(frozen=True)
 class Settings:
     minutes: float | None       # None：依顯示記憶體自動選擇
-    max_vram_gb: float | None   # None：顯示卡總量 × 80%
+    max_vram_gb: float | None   # None：顯示卡總量
     parallel: int | None        # None：依顯示記憶體估算
     min_silence: float
 
@@ -59,11 +57,11 @@ def add_arguments(ap: argparse.ArgumentParser):
     modes = "、".join(f"{k}（{v}\u00a0分鐘）" for k, v in MODES.items())
     ap.add_argument("-m", "--mode", metavar="模式",
                     help=f"每段長度：{modes}，或分鐘數（例如 -m 7）。切點選在 ±{TOLERANCE} 秒內最長的停頓。"
-                         f"未指定時依顯示記憶體自動選擇：從 high 依序往下，選第一個可同時轉錄至少\u00a0{AUTO_MIN_BATCH}\u00a0段的段長。"
+                         "未指定時依顯示記憶體自動選擇：容納得下 high 就用 high，否則依序改用 mid、fast。"
                          "段越短速度越快，但同一說話人越容易被分成多個編號。環境變數 MTR_MODE")
     ap.add_argument("-r", "--max-vram", metavar="GB",
                     help="顯示記憶體用量上限（GB），並以此估算同時轉錄的段數。"
-                         f"未指定時以顯示卡總量的 {VRAM_SHARE * 100:.0f}%% 估算。環境變數 MTR_MAX_VRAM_GB")
+                         "未指定時以顯示卡總量估算。環境變數 MTR_MAX_VRAM_GB")
     ap.add_argument("-p", "--parallel", metavar="段數",
                     help="同時轉錄的段數（未指定時依顯示記憶體估算）。容納不下時會顯示錯誤與可容納的段數；"
                          "未指定 -m 時改選可容納該段數的最長段長。環境變數 MTR_PARALLEL")

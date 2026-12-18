@@ -10,25 +10,24 @@ from meeting_transcriber.memory import MemoryModel
 # MOSS-Transcribe-Diarize 0.9B 的實際參數（from_model_dir 讀出來的值）
 MEM = MemoryModel(weights_gib=1.69, input_tokens_per_second=13.3, kv_bytes_per_token=112 * 1024,
                   context_tokens=131072)
-BUDGET_12GB = 11.62 * 0.8
+BUDGET_12GB = 11.62      # 未指定 -r 時以顯示卡總量估算
 
 
 def cfg(minutes=None, parallel=None):
     return SimpleNamespace(minutes=minutes, parallel=parallel)
 
 
-@pytest.mark.parametrize("mode,gib", [("high", 2.94), ("mid", 2.00), ("low", 1.06), ("fast", 0.68)])
+@pytest.mark.parametrize("mode,gib", [("high", 2.94), ("mid", 2.00), ("fast", 1.06)])
 def test_per_segment(mode, gib):
     assert MEM.per_segment_gib(MODES[mode] * 60 + TOLERANCE) == pytest.approx(gib, abs=0.01)
 
 
-def test_auto_on_12gb_picks_mid_x3():
+def test_auto_on_12gb_picks_high_x3():
     seconds, batch, _ = choose_segment(cfg(), MEM, BUDGET_12GB)
-    assert (seconds, batch) == (600, 3)
+    assert (seconds, batch) == (900, 3)
 
 
-@pytest.mark.parametrize("parallel,mode", [(1, "high"), (2, "high"), (3, "mid"), (4, "low"), (6, "low"),
-                                           (7, "fast"), (10, "fast")])
+@pytest.mark.parametrize("parallel,mode", [(1, "high"), (3, "high"), (4, "mid"), (5, "fast"), (8, "fast")])
 def test_parallel_picks_longest_mode_that_fits(parallel, mode):
     seconds, batch, _ = choose_segment(cfg(parallel=parallel), MEM, BUDGET_12GB)
     assert (seconds, batch) == (MODES[mode] * 60, parallel)
@@ -36,12 +35,17 @@ def test_parallel_picks_longest_mode_that_fits(parallel, mode):
 
 def test_too_many_parallel_errors():
     with pytest.raises(SystemExit):
-        choose_segment(cfg(parallel=11), MEM, BUDGET_12GB)
+        choose_segment(cfg(parallel=9), MEM, BUDGET_12GB)
 
 
 def test_mode_too_large_for_budget_errors():
     with pytest.raises(SystemExit):
         choose_segment(cfg(minutes=10, parallel=5), MEM, 11.62)
+
+
+def test_no_room_for_one_fast_segment_errors():
+    with pytest.raises(SystemExit):
+        choose_segment(cfg(), MEM, 3.0)
 
 
 def test_max_seconds_fits_one_segment():
@@ -51,9 +55,8 @@ def test_max_seconds_fits_one_segment():
 
 # README「可同時轉錄的段數」表格：-r 為欄、每段分鐘數為列；AUTO 為未指定 -m 時自動選擇的格子
 R_COLUMNS = [4, 6, 8, 10, 12, 16, 20, 24, 32]
-TABLE = {3: [2, 5, 8, 11, 14, 20, 25, 31, 43], 5: [1, 3, 5, 7, 9, 12, 16, 20, 28],
-         10: [0, 1, 2, 3, 4, 6, 8, 10, 14], 15: [0, 1, 1, 2, 3, 4, 6, 7, 10]}
-AUTO = {4: 3, 6: 5, 8: 5, 10: 10, 12: 15, 16: 15, 20: 15, 24: 15, 32: 15}
+TABLE = {5: [1, 3, 5, 7, 9, 12, 16, 20, 28], 10: [0, 1, 2, 3, 4, 6, 8, 10, 14], 15: [0, 1, 1, 2, 3, 4, 6, 7, 10]}
+AUTO = {4: 5, 6: 15, 8: 15, 10: 15, 12: 15, 16: 15, 20: 15, 24: 15, 32: 15}
 
 
 @pytest.mark.parametrize("minutes", TABLE)
