@@ -26,8 +26,9 @@ warnings.filterwarnings("ignore")      # 相依套件的棄用提醒，與使用
 SHORT_HELP = f"""用法：mtr 錄音檔 [輸出檔] [選項]
 
   錄音檔       ffmpeg 可讀取的錄音或影片檔
-  輸出檔       逐字稿存檔位置；未指定時存到目前資料夾的 <錄音檔名>.md，
-               指定資料夾時存到該資料夾的 <錄音檔名>.md；檔案已存在時會先詢問是否覆蓋
+  輸出檔       逐字稿存檔位置，可寫相對路徑（./、../）或絕對路徑（/、~/）；
+               未指定時存為 ./<錄音檔名>.md，指定資料夾（例如 ./紀錄/）時存為該資料夾的 <錄音檔名>.md；
+               檔案已存在時會先詢問是否覆蓋
 
   -m 模式      每段長度：{' / '.join(f'{k}（{v} 分）' for k, v in MODES.items())}，或分鐘數；未指定時依顯示記憶體自動選擇
   -r GB        顯示記憶體用量上限；未指定時以顯示卡的剩餘空間估算
@@ -112,16 +113,18 @@ def build_parser() -> argparse.ArgumentParser:
 選項可放在錄音檔與輸出檔的前面、中間或後面。輸出檔已存在時，會先詢問是否覆蓋。
 
 範例：
-  mtr 會議.m4a                     存為目前資料夾的 會議.md
-  mtr 會議.m4a 紀錄/週會.md        存為 紀錄/週會.md
+  mtr 會議.m4a                     存為 ./會議.md
+  mtr 會議.m4a ./紀錄/週會.md      存為 ./紀錄/週會.md
+  mtr 會議.m4a ~/紀錄/             存為 ~/紀錄/會議.md
   mtr 會議.m4a -m fast
-  mtr -m 7 -r 10 會議.m4a 紀錄/
-  mtr 會議.m4a 週會.md -m fast -p 4""")
+  mtr -m 7 -r 10 會議.m4a ./紀錄/
+  mtr 會議.m4a ./週會.md -m fast -p 4""")
     ap._positionals.title = "參數"
     ap._optionals.title = "選項"
     ap.add_argument("audio", type=Path, metavar="錄音檔", help="錄音檔（支援 ffmpeg 可讀取的格式）")
     ap.add_argument("output", nargs="?", metavar="輸出檔",
-                    help="逐字稿存檔位置（預設：目前資料夾的 <錄音檔名>.md；指定資料夾時存到該資料夾的 <錄音檔名>.md）")
+                    help="逐字稿存檔位置，可寫相對路徑（./、../）或絕對路徑（/、~/）"
+                         "（預設：./<錄音檔名>.md；指定資料夾時存到該資料夾的 <錄音檔名>.md）")
     add_arguments(ap)
     ap.add_argument("-h", action=_ShortHelp)
     ap.add_argument("-help", "--help", action="help", help="顯示詳細說明")

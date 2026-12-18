@@ -55,3 +55,12 @@ def test_update_forms(flag, monkeypatch):
 def test_help_lists_only_double_dash_update():
     text = build_parser().format_help()
     assert "--update" in text and " -update" not in text
+
+
+def test_output_accepts_relative_and_absolute_paths(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    assert resolve_output(Path("會議.m4a"), "~/紀錄/") == tmp_path / "紀錄" / "會議.md"
+    assert resolve_output(Path("會議.m4a"), "~/週會.md") == tmp_path / "週會.md"
+    assert resolve_output(Path("會議.m4a"), "./紀錄/週會.md") == Path("紀錄/週會.md")
+    assert resolve_output(Path("會議.m4a"), "../週會.md") == Path("../週會.md")
+    assert resolve_output(Path("會議.m4a"), "/data/週會.md") == Path("/data/週會.md")
