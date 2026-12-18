@@ -1,6 +1,7 @@
 """MOSS-Transcribe-Diarize 批次轉錄：同時轉錄多段，失敗的段重新轉錄或切半。"""
 import gc
 import json
+import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -9,7 +10,7 @@ import numpy as np
 import torch
 from transformers import Qwen2Tokenizer, WhisperFeatureExtractor
 
-from . import kvcache
+from . import graphdecode, kvcache
 from .audio import SAMPLE_RATE, quietest_split
 from .memory import MemoryModel
 from .moss.modeling import MossTranscribeDiarizeForConditionalGeneration
@@ -75,16 +76,19 @@ class Transcriber:
         kvcache.CAPACITY = prompt_len + limit
         try:
             with torch.inference_mode():
-                out = self.model.generate(**inputs, max_new_tokens=limit, do_sample=False,
-                                          repetition_penalty=penalty)
+                if os.environ.get("MTR_DECODE") == "graph":
+                    new = graphdecode.generate(self.model, inputs, limit, self.eos, penalty)
+                else:
+                    new = self.model.generate(**inputs, max_new_tokens=limit, do_sample=False,
+                                              repetition_penalty=penalty)[:, prompt_len:]
         finally:
             kvcache.CAPACITY = 0
         results = []
-        for row in out[:, prompt_len:].tolist():
+        for row in new.tolist():
             stop = next((i for i, t in enumerate(row) if t in self.eos), None)
             tokens = row if stop is None else row[:stop]
             results.append((self.processor.tokenizer.decode(tokens, skip_special_tokens=True).strip(), stop is None))
-        del inputs, out
+        del inputs, new
         torch.cuda.empty_cache()
         return results
 
