@@ -6,9 +6,14 @@ prefill 仍用原本的 forward，KV 寫在 kvcache.py 預先配置好的空間�
 注意力只讀到目前長度所在的區間（每 BUCKET 個 token 一張 graph），避免每步讀完整個預留空間。
 graph 在每批轉錄時當場錄製（每張數十毫秒），不需事先編譯。
 同批中已結束的段會移出計算（把最後一段搬到它的位置），之後每步只讀還在轉錄的段的 KV。
+每一步盡量使用合併過的運算（RMSNorm、q/k/v 與 gate/up 合併為一次矩陣乘法、縮放與遮罩併入注意力分數的
+矩陣乘法、殘差併入輸出投影），每層的 GPU 指令由約 50 個減為約 20 個。
 設定環境變數 MTR_DECODE=hf 可改回 Transformers 的 generate（用於對照）。
 """
+from types import SimpleNamespace
+
 import torch
+import torch.nn.functional as F
 
 BUCKET = 1024
 CHECK_EVERY = 32        # 每隔幾步回到 CPU 檢查有沒有段已結束
@@ -61,38 +66,41 @@ def generate(model, inputs, max_new_tokens: int, eos: set[int], penalty: float =
     ar = torch.arange(cap, device=dev)
     del out
 
-    nh, nkv = lm.config.num_attention_heads, lm.config.num_key_value_heads
-    hd = lm.config.head_dim
-    rep = nh // nkv
+    cfg = lm.config
+    nh, nkv, hd = cfg.num_attention_heads, cfg.num_key_value_heads, cfg.head_dim
+    hidden, inter = cfg.hidden_size, cfg.intermediate_size
+    rep, half, nqk = nh // nkv, hd // 2, (nh + nkv) * hd
     scale = layers[0].self_attn.scaling
+    eps = layers[0].input_layernorm.variance_epsilon
+    fused = _fuse_weights(model)
 
     def one_step(b, S):
         """前 b 段前進一步（還在轉錄的段固定放在前 b 列）。"""
         tok_, fin_, tokens_, seen_ = tok[:b], finished[:b], tokens[:b], seen[:b]
-        x = lm.embed_tokens(tok_)[:, None, :]
-        cos, sin = lm.rotary_emb(x, pos[None, :])
-        cos, sin = cos[:, None], sin[:, None]                       # [1,1,1,hd]
-        mask = (ar[:S] < pos + 1)[None, None, None, :]              # 只看已寫入的位置
-        for layer, (K, V) in zip(layers, kv):
+        x = lm.embed_tokens(tok_)                                     # [b, hidden]
+        cos, sin = lm.rotary_emb(x[:, None], pos[None, :])
+        cos = cos.view(1, 1, hd)
+        sin = torch.cat((-sin[..., :half], sin[..., half:]), -1).view(1, 1, hd)   # rotate_half 的正負號併入 sin
+        bias = torch.zeros(S, device=dev).masked_fill_(ar[:S] > pos, float("-inf"))
+        bias = bias.view(1, 1, S).expand(b * nkv, rep, S)             # 只看已寫入的位置
+        for (K, V), f in zip(kv, fused):
             K, V = K[:b], V[:b]
-            a = layer.self_attn
-            h = layer.input_layernorm(x)
-            q = a.q_norm(a.q_proj(h).view(b, 1, nh, hd)).transpose(1, 2)
-            k = a.k_norm(a.k_proj(h).view(b, 1, nkv, hd)).transpose(1, 2)
-            v = a.v_proj(h).view(b, 1, nkv, hd).transpose(1, 2)
-            q = q * cos + _rotate_half(q) * sin
-            k = k * cos + _rotate_half(k) * sin
-            K.index_copy_(2, pos, k)
-            V.index_copy_(2, pos, v)
-            # 同一組 KV 對應的 rep 個 query head 視為 rep 個 query 位置，免去複製 KV
-            # 分數以 float32 輸出（bf16 在分數數百時誤差可達 2，會改變輸出）
-            w = torch.bmm(q.reshape(b * nkv, rep, hd), K[:, :, :S].flatten(0, 1).transpose(1, 2),
-                          out_dtype=torch.float32).view(b, nkv, rep, S)
-            w = (w * scale).masked_fill_(~mask, float("-inf")).softmax(-1).to(q.dtype)
-            o = torch.matmul(w, V[:, :, :S])
-            x = x + a.o_proj(o.reshape(b, 1, nh * hd))
-            x = x + layer.mlp(layer.post_attention_layernorm(x))
-        nxt = pick(model.lm_head(lm.norm(x))[:, 0], seen_)
+            h = F.rms_norm(x, (hidden,), f.ln1, eps)
+            qkv = F.linear(h, f.wqkv)                                 # q、k、v 一次算完
+            qk = F.rms_norm(qkv[:, :nqk].view(b, nh + nkv, hd), (hd,), None, eps) * f.qk_norm
+            qk = torch.addcmul(qk * cos, qk.roll(half, -1), sin)      # 旋轉位置編碼（q、k 一起）
+            K.index_copy_(2, pos, qk[:, nh:, None])
+            V.index_copy_(2, pos, qkv[:, nqk:].view(b, nkv, 1, hd))
+            # 同一組 KV 對應的 rep 個 query head 視為 rep 個 query 位置，免去複製 KV；
+            # 分數以 float32 輸出（bf16 在分數數百時誤差可達 2，會改變輸出），縮放與遮罩一併算入
+            w = torch.baddbmm(bias, qk[:, :nh].reshape(b * nkv, rep, hd),
+                              K[:, :, :S].flatten(0, 1).transpose(1, 2), alpha=scale, out_dtype=torch.float32)
+            o = torch.bmm(w.softmax(-1).to(x.dtype), V[:, :, :S].flatten(0, 1))
+            x = torch.addmm(x, o.view(b, nh * hd), f.wo.t())          # 輸出投影 + 殘差
+            gu = F.linear(F.rms_norm(x, (hidden,), f.ln2, eps), f.wgu)
+            x = torch.addmm(x, F.silu(gu[:, :inter]) * gu[:, inter:], f.wd.t())
+        logits = F.linear(F.rms_norm(x, (hidden,), lm.norm.weight, eps), model.lm_head.weight)
+        nxt = pick(logits, seen_)
         nxt = torch.where(fin_, nxt.new_full((), pad), nxt)
         tokens_.index_copy_(1, step, nxt[:, None])
         fin_.logical_or_(torch.isin(nxt, eos_t))
@@ -163,9 +171,34 @@ def _restore(snap, tok, pos, step, finished, seen):
         seen.copy_(sn)
 
 
-def _rotate_half(x):
-    h = x.shape[-1] // 2
-    return torch.cat((-x[..., h:], x[..., :h]), dim=-1)
+def _fuse_weights(model):
+    """每層的 q/k/v 與 gate/up 權重各合併成一個矩陣；原本的權重改為其中一段的 view，不多占顯示記憶體。"""
+    if getattr(model, "_mtr_fused", None) is not None:
+        return model._mtr_fused
+    fused = []
+    with torch.inference_mode(False), torch.no_grad():
+        for layer in model.model.language_model.layers:
+            a, m = layer.self_attn, layer.mlp
+            wqkv = _merge(a.q_proj, a.k_proj, a.v_proj)
+            wgu = _merge(m.gate_proj, m.up_proj)
+            nh = a.q_proj.weight.shape[0] // a.head_dim
+            nkv = a.k_proj.weight.shape[0] // a.head_dim
+            qk_norm = torch.cat((a.q_norm.weight.expand(nh, -1), a.k_norm.weight.expand(nkv, -1)))
+            fused.append(SimpleNamespace(
+                ln1=layer.input_layernorm.weight, wqkv=wqkv, qk_norm=qk_norm, wo=a.o_proj.weight,
+                ln2=layer.post_attention_layernorm.weight, wgu=wgu, wd=m.down_proj.weight))
+    model._mtr_fused = fused
+    return fused
+
+
+def _merge(*linears):
+    merged = torch.cat([lin.weight for lin in linears])
+    start = 0
+    for lin in linears:
+        n = lin.weight.shape[0]
+        lin.weight = torch.nn.Parameter(merged[start:start + n], requires_grad=False)
+        start += n
+    return merged
 
 
 def _pad(model):
