@@ -13,20 +13,24 @@
 - 第一次執行下載模型後，轉錄過程在本機處理，不需連網。
 - 逐字稿主要供大型語言模型（LLM）摘要或整理使用，因此輸出為純文字，不另行排版、分段、翻譯或同音字修正。
 
-2 小時的會議，在 12 GB 顯示卡（例如 RTX 3060）上約需 5~11 分鐘，在 16 GB 顯示卡（例如 RTX 5070 Ti）上約需 3~8 分鐘。
-8 GB 含以上顯卡即可選用最高品質模式輸出，轉錄速度效率取決於VRAM大小。
+轉錄時間：
+
+- 2 小時的會議，在 12 GB 顯示卡（例如 RTX 3060）上約需 5~11 分鐘，在 16 GB 顯示卡（例如 RTX 5070 Ti）上約需 3~8 分鐘。
+- 8 GB 含以上顯卡即可選用最高品質模式輸出，轉錄速度效率取決於VRAM大小。
 
 ---
 
-## 運作方式
+## 轉錄流程
 
 1. **偵測停頓、切段**：程式會根據切片指定長度＋-30秒鐘找出停頓的地方切斷。
-   計算方式：以整份錄音最安靜的 10% 作為背景聲，音量在背景聲 + 2 dB 以內且持續 0.5 秒以上者視為停頓。若範圍內沒有停頓，則改切在範圍內音量最低的 0.5 秒處。
+   - 計算方式：以整份錄音最安靜的 10% 作為背景聲，音量在背景聲 + 2 dB 以內且持續 0.5 秒以上者視為停頓。
+   - 若範圍內沒有停頓，則改切在範圍內音量最低的 0.5 秒處。
 2. **轉錄**：將多段同時送入轉錄模型，輸出每句話的時間、內容，以及該段內的說話人編號。
-3. **檢查結果**：模型偶爾會連續重複同一個字。偵測到時會調整參數重新轉錄；
-   仍失敗則將該段切半再轉錄。若最終仍失敗，會保留現有結果並在畫面上提示。
+3. **檢查結果**：模型偶爾會連續重複同一個字。
+   - 偵測到時會調整參數重新轉錄；仍失敗則將該段切半再轉錄。
+   - 若最終仍失敗，會保留現有結果並在畫面上提示。
 4. **對應說話人**：模型僅能區分同一段內的說話人，無法判斷不同段的說話人是否為同一人。
-   程式會擷取每位說話人的聲紋，合併相似的聲紋，再統一編為 P01、P02……
+   - 程式會擷取每位說話人的聲紋，合併相似的聲紋，再統一編為 P01、P02……
 5. **存檔**：將逐字稿寫入輸出檔；轉錄完成後即將模型從顯示卡卸載。
 
 ---
@@ -41,6 +45,8 @@
 | [ffmpeg](https://ffmpeg.org/) | 用於讀取錄音檔 |
 | [uv](https://docs.astral.sh/uv/) | 用於安裝 `mtr` 與所需的 Python 套件 |
 
+---
+
 ## 安裝
 
 ### 一鍵安裝
@@ -48,62 +54,67 @@
 會自動安裝缺少的 Git、ffmpeg、uv，將專案下載到家目錄的 `meeting-transcriber` 資料夾，再安裝 `mtr`。
 NVIDIA 驅動程式需自行安裝。
 
-**Linux**（Ubuntu／Debian；其他發行版請先自行安裝 git 與 ffmpeg）：
+- **Linux**（Ubuntu／Debian；其他發行版請先自行安裝 git 與 ffmpeg）：
 
-```bash
-curl -LsSf https://raw.githubusercontent.com/xthywork/meeting-transcriber/main/install.sh | sh
-```
+  ```bash
+  curl -LsSf https://raw.githubusercontent.com/xthywork/meeting-transcriber/main/install.sh | sh
+  ```
 
-**Windows**（在 PowerShell 執行）：
+- **Windows**（在 PowerShell 執行）：
 
-```powershell
-powershell -ExecutionPolicy ByPass -c "irm https://raw.githubusercontent.com/xthywork/meeting-transcriber/main/install.ps1 | iex"
-```
+  ```powershell
+  powershell -ExecutionPolicy ByPass -c "irm https://raw.githubusercontent.com/xthywork/meeting-transcriber/main/install.ps1 | iex"
+  ```
 
-完成後關閉並重新開啟終端機，即可使用 `mtr`。
-要放在其他位置時，先將環境變數 `MTR_DIR` 設為該資料夾再執行。
-已安裝過時再執行一次，會更新至最新版本。
+安裝之後：
+
+- 完成後關閉並重新開啟終端機，即可使用 `mtr`。
+- 要放在其他位置時，先將環境變數 `MTR_DIR` 設為該資料夾再執行。
+- 已安裝過時再執行一次，會更新至最新版本。
 
 ### 手動安裝
 
 #### Linux
 
-```bash
-sudo apt install git ffmpeg                       # Ubuntu；其他發行版請使用對應的套件管理工具
-curl -LsSf https://astral.sh/uv/install.sh | sh   # 安裝 uv
-```
+1. 安裝 Git、ffmpeg 與 uv：
 
-開啟新的終端機，再執行：
+   ```bash
+   sudo apt install git ffmpeg                       # Ubuntu；其他發行版請使用對應的套件管理工具
+   curl -LsSf https://astral.sh/uv/install.sh | sh   # 安裝 uv
+   ```
 
-```bash
-git clone https://github.com/xthywork/meeting-transcriber.git ~/meeting-transcriber
-uv tool install -e ~/meeting-transcriber --python 3.12
-```
+2. 開啟新的終端機，再執行：
+
+   ```bash
+   git clone https://github.com/xthywork/meeting-transcriber.git ~/meeting-transcriber
+   uv tool install -e ~/meeting-transcriber --python 3.12
+   ```
 
 #### Windows
 
-在 PowerShell 執行：
+1. 在 PowerShell 執行：
 
-```powershell
-winget install Git.Git
-winget install Gyan.FFmpeg
-powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"   # 安裝 uv
-```
+   ```powershell
+   winget install Git.Git
+   winget install Gyan.FFmpeg
+   powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"   # 安裝 uv
+   ```
 
-關閉 PowerShell 後重新開啟，再執行：
+2. 關閉 PowerShell 後重新開啟，再執行：
 
-```powershell
-git clone https://github.com/xthywork/meeting-transcriber.git $HOME\meeting-transcriber
-uv tool install -e $HOME\meeting-transcriber --python 3.12
-uv tool update-shell
-```
+   ```powershell
+   git clone https://github.com/xthywork/meeting-transcriber.git $HOME\meeting-transcriber
+   uv tool install -e $HOME\meeting-transcriber --python 3.12
+   uv tool update-shell
+   ```
 
-再次關閉並重新開啟 PowerShell 後，即可使用 `mtr`。
+3. 再次關閉並重新開啟 PowerShell 後，即可使用 `mtr`。
 
 ### 模型
 
-第一次執行時會自動下載兩個模型（共約 1.9 GB），之後不需再下載。下載過程會顯示進度；中斷後重新執行會從中斷處繼續。
-設定 Hugging Face 的 `HF_TOKEN` 環境變數可提高下載速率上限。
+- 第一次執行時會自動下載兩個模型（共約 1.9 GB），之後不需再下載。
+- 下載過程會顯示進度；中斷後重新執行會從中斷處繼續。
+- 設定 Hugging Face 的 `HF_TOKEN` 環境變數可提高下載速率上限。
 
 | 模型 | 用途 | 大小 | 下載來源 |
 |---|---|---|---|
@@ -124,22 +135,21 @@ uv tool update-shell
 
 ### 搬移與移除
 
-`mtr` 直接執行專案資料夾內的程式碼，安裝後請勿移動或重新命名專案資料夾。
-需要搬移時，搬移後在新位置重新執行 `uv tool install -e <專案資料夾> --python 3.12`。
-
-移除時執行 `uv tool uninstall meeting-transcriber`，再刪除專案資料夾。
-uv 會保留下載過的套件以加快日後安裝；如需釋放空間，執行 `uv cache prune`。
+- **搬移**：`mtr` 直接執行專案資料夾內的程式碼，安裝後請勿移動或重新命名專案資料夾。
+  - 需要搬移時，搬移後在新位置重新執行 `uv tool install -e <專案資料夾> --python 3.12`。
+- **移除**：執行 `uv tool uninstall meeting-transcriber`，再刪除專案資料夾。
+  - uv 會保留下載過的套件以加快日後安裝；如需釋放空間，執行 `uv cache prune`。
 
 ### 更新
 
-**自動更新**：下載最新版並重新安裝，相依套件有變動時一併更新。
+- **自動更新**：下載最新版並重新安裝，相依套件有變動時一併更新。
 
-```bash
-mtr --update
-```
+  ```bash
+  mtr --update
+  ```
 
-**手動更新**：重新執行一鍵安裝的指令。
-若在專案資料夾內自行執行 `git pull`，之後需再執行 `uv tool install -e <專案資料夾> --python 3.12 --reinstall-package meeting-transcriber`，版本資訊與相依套件才會更新。
+- **手動更新**：重新執行一鍵安裝的指令。
+  - 若在專案資料夾內自行執行 `git pull`，之後需再執行 `uv tool install -e <專案資料夾> --python 3.12 --reinstall-package meeting-transcriber`，版本資訊與相依套件才會更新。
 
 ---
 
@@ -155,8 +165,8 @@ mtr [選項] 錄音檔 [輸出檔]
 mtr 會議.m4a
 ```
 
-完成後，**目前所在的工作目錄**會產生 `會議.md`，即為逐字稿。
-錄音檔支援 mp3、m4a、wav、mp4 等 ffmpeg 可讀取的格式；可以寫檔名，也可以寫完整路徑。
+- 完成後，**目前所在的工作目錄**會產生 `會議.md`，即為逐字稿。
+- 錄音檔支援 mp3、m4a、wav、mp4 等 ffmpeg 可讀取的格式；可以寫檔名，也可以寫完整路徑。
 
 ### 輸出檔
 
@@ -191,8 +201,8 @@ mtr 會議.m4a /data/紀錄/週會.md
 | `-v` | 顯示版本 | |
 | `--update` | 更新至最新版 | |
 
-選項可放在錄音檔與輸出檔的前面、中間或後面。
-顯示記憶體相關數值的 GB 均指 GiB（1 GiB = 1024³ bytes），與程式輸出一致。
+- 選項可放在錄音檔與輸出檔的前面、中間或後面。
+- 顯示記憶體相關數值的 GB 均指 GiB（1 GiB = 1024³ bytes），與程式輸出一致。
 
 範例：
 
@@ -206,10 +216,11 @@ mtr -m fast -p 4 會議.m4a ./紀錄/     # 每段 5 分鐘，同時轉錄 4 段
 ### `-m` 速度與準確度
 
 `mtr` 會將錄音切成多段，同時轉錄以提高速度和轉錄品質。
-每段長度越短，可同時轉錄的段數越多，速度越快，但會降低辨識說話人的精準度，文字辨識品質不影響。
-每段長度超過15分鐘後品質會下降。
 
-下表為兩小時會議測試數據
+- 每段長度越短，可同時轉錄的段數越多，速度越快，但會降低辨識說話人的精準度，文字辨識品質不影響。
+- 每段長度超過15分鐘後品質會下降。
+
+下表為兩小時會議測試數據：
 
 | `-m` | 每段長度 | RTX 3060 12 GB | RTX 5070 Ti 16 GB | 說話人辨識 |
 |---|---|---|---|---|
@@ -217,13 +228,11 @@ mtr -m fast -p 4 會議.m4a ./紀錄/     # 每段 5 分鐘，同時轉錄 4 段
 | `mid` | 10 分鐘 | 4 段，約 8 分鐘 | 6 段，約 6 分鐘 | 偶有零星無法辨識發言人 |
 | `fast` | 5 分鐘 | 8 段，約 5 分鐘 | 12 段，約 3 分鐘 | 會出現數個無法辨識發言人的對話 |
 
-三種模式轉出的文字內容同樣完整，差別只在說話人編號的準確度。切點一律選在說話停頓處，以保持句子完整。
-
-未指定 `-m` 時，只要當前VRAM剩餘達 7 GB 以上就會以 `-m high` 執行；不足 7 GB 時改用 `mid`，容納不下 `mid` 時用 `fast`。
-
-`-m` 以數字指定時建議不超過 15 分鐘：每段 20 分鐘時，模型容易進入死迴圈（連續重複同一個字），
-程式會調整參數重新轉錄，仍失敗才將該段切成 2 段再轉錄，總時間約增加 3 倍；
-每段 30 分鐘時，模型會提早結束，遺漏段落結尾數分鐘的內容，且不會顯示提示。
+- 三種模式轉出的文字內容同樣完整，差別只在說話人編號的準確度。切點一律選在說話停頓處，以保持句子完整。
+- **未指定 `-m`**：只要當前VRAM剩餘達 7 GB 以上就會以 `-m high` 執行；不足 7 GB 時改用 `mid`，容納不下 `mid` 時用 `fast`。
+- **以數字指定**：建議不超過 15 分鐘。
+  - 每段 20 分鐘時，模型容易進入死迴圈（連續重複同一個字），程式會調整參數重新轉錄，仍失敗才將該段切成 2 段再轉錄，總時間約增加 3 倍。
+  - 每段 30 分鐘時，模型會提早結束，遺漏段落結尾數分鐘的內容，且不會顯示提示。
 
 ### `-r` 顯示記憶體
 
@@ -235,28 +244,30 @@ mtr -m fast -p 4 會議.m4a ./紀錄/     # 每段 5 分鐘，同時轉錄 4 段
 - **未指定 `-p`**：由程式估算同時轉錄的段數。
 - **指定 `-p 4`**：同時轉錄 4 段；顯示記憶體容納不下時，會顯示錯誤與可容納的段數。
 
-
 ---
 
 ## 常見問題
 
-**出現「顯示記憶體不足」時該怎麼做？**
+#### 出現「顯示記憶體不足」時該怎麼做？
+
 訊息會說明目前的限制與建議的調整方式。可以：
+
 - 關閉其他使用顯示卡的程式（遊戲、其他 AI 工具等）。
 - 減少 `-p`。
 - 以 `-m` 選擇較短的段長，例如 `-m fast`。
 
+#### 逐字稿出現只有一兩句話的 Pxx？
 
-**逐字稿出現只有一兩句話的 Pxx？**
-某人在某一段只說了很短的話時，聲紋不足以辨認，會被視為新的說話人。
-改用 `-m high` 可以減少這種情況。
+- 某人在某一段只說了很短的話時，聲紋不足以辨認，會被視為新的說話人。
+- 改用 `-m high` 可以減少這種情況。
 
-**出現「找不到 mtr」？**
+#### 出現「找不到 mtr」？
+
 執行 `uv tool update-shell`，關閉終端機後重新開啟。
 
-**是否支援沒有 NVIDIA 顯示卡的電腦？**
-目前僅支援配備 NVIDIA 顯示卡的 Linux 與 Windows 電腦。
+#### 是否支援沒有 NVIDIA 顯示卡的電腦？
 
+目前僅支援配備 NVIDIA 顯示卡的 Linux 與 Windows 電腦。
 
 ---
 
@@ -279,9 +290,8 @@ mtr -m fast -p 4 會議.m4a ./紀錄/     # 每段 5 分鐘，同時轉錄 4 段
 # MTR_MIN_SILENCE=0.5
 ```
 
-`.env` 須放在專案資料夾內；在任何資料夾執行 `mtr` 都使用同一份設定。
-同一項設定出現在多處時，優先順序如下：
-指令參數 → 環境變數 → 專案資料夾的 `.env` → 預設值。
+- `.env` 須放在專案資料夾內；在任何資料夾執行 `mtr` 都使用同一份設定。
+- 同一項設定出現在多處時，優先順序如下：指令參數 → 環境變數 → 專案資料夾的 `.env` → 預設值。
 
 ---
 
