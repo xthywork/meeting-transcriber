@@ -9,6 +9,8 @@ graph 在每批轉錄時當場錄製（每張數十毫秒），不需事先編�
 每一步盡量使用合併過的運算（RMSNorm、q/k/v 與 gate/up 合併為一次矩陣乘法、縮放與遮罩併入注意力分數的
 矩陣乘法、殘差併入輸出投影），每層的 GPU 指令由約 50 個減為約 20 個。
 設定環境變數 MTR_DECODE=hf 可改回 Transformers 的 generate（用於對照）。
+模型結構或預設生成設定與這裡手寫的計算不符時（見 unsupported_reason），一律改用 Transformers 的 generate；
+升級 Transformers、PyTorch 或更換模型後，以 tools/verify_decode.py 比對兩者的速度與輸出。
 """
 from types import SimpleNamespace
 
@@ -17,6 +19,33 @@ import torch.nn.functional as F
 
 BUCKET = 1024
 CHECK_EVERY = 32        # 每隔幾步回到 CPU 檢查有沒有段已結束
+# 模型預設生成設定中，手寫解碼已照做或不影響結果的項目；出現其他項目即改用 Transformers 的 generate
+_GENERATION_KEYS = {"bos_token_id", "eos_token_id", "pad_token_id", "max_new_tokens", "max_length",
+                    "transformers_version", "_from_model_config"}
+
+
+def unsupported_reason(text_config, generation_config) -> str | None:
+    """模型結構或預設生成設定與手寫解碼不符時回傳原因；相符時回傳 None。
+    不符時若照樣使用，可能不報錯卻算出錯誤的結果，因此改用 Transformers 的 generate。"""
+    c = text_config
+    rope = getattr(c, "rope_parameters", None) or {}
+    layer_types = getattr(c, "layer_types", None) or []
+    for ok, reason in (
+        (c.model_type == "qwen3", f"文字模型為 {c.model_type}，預期為 qwen3"),
+        (rope.get("rope_type", "default") == "default", f"位置編碼類型為 {rope.get('rope_type')}"),
+        (not getattr(c, "attention_bias", False), "注意力層含 bias"),
+        (not getattr(c, "mlp_bias", False), "MLP 含 bias"),
+        (not getattr(c, "use_sliding_window", False) and all(t == "full_attention" for t in layer_types),
+         "使用滑動視窗注意力"),
+        (c.hidden_act == "silu", f"激活函數為 {c.hidden_act}"),
+        (c.num_attention_heads % c.num_key_value_heads == 0, "注意力 head 數無法對應 KV head 數"),
+    ):
+        if not ok:
+            return reason
+    extra = sorted(set(generation_config.to_diff_dict()) - _GENERATION_KEYS)
+    if extra:
+        return "模型的預設生成設定含 " + "、".join(extra)
+    return None
 
 
 @torch.inference_mode()

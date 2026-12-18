@@ -9,6 +9,7 @@ import transformers
 from transformers.cache_utils import DynamicLayer
 
 CAPACITY = 0     # 每次 generate 前設定；0 表示長度未知，此時預留 1.5 倍
+ALIGN = 64       # 預留長度取整到 64 的倍數（每段最多多用約 7 MB）
 
 
 def _update(self, key_states, value_states, *args, **kwargs):
@@ -18,6 +19,7 @@ def _update(self, key_states, value_states, *args, **kwargs):
     need = self._used + key_states.shape[-2]
     if self._k is None or need > self._k.shape[-2]:
         cap = max(need, CAPACITY) if CAPACITY else int(need * 1.5) + 1024
+        cap = -(-cap // ALIGN) * ALIGN      # 長度不是 8 的倍數時，加速解碼的注意力矩陣乘法會改用很慢的 kernel
         b, h, _, d = key_states.shape
         k = key_states.new_empty(b, h, cap, d)
         v = value_states.new_empty(b, h, cap, value_states.shape[-1])
