@@ -10,7 +10,7 @@ import warnings
 from pathlib import Path
 
 from . import __version__
-from .config import (IS_SOURCE_INSTALL, MODES, TOLERANCE, VERIFIED_MINUTES, WEIGHTS_DIR, add_arguments,
+from .config import (HIGH_MIN_GIB, IS_SOURCE_INSTALL, MODES, TOLERANCE, VERIFIED_MINUTES, WEIGHTS_DIR, add_arguments,
                      load_settings)
 
 if sys.platform.startswith("linux"):     # Windows 版 PyTorch 不支援此設定
@@ -28,7 +28,7 @@ SHORT_HELP = f"""用法：mtr 錄音檔 [輸出檔] [選項]
                指定資料夾時存到該資料夾的 <錄音檔名>.md；檔案已存在時會先詢問是否覆蓋
 
   -m 模式      每段長度：{' / '.join(f'{k}（{v} 分）' for k, v in MODES.items())}，或分鐘數；未指定時依顯示記憶體自動選擇
-  -r GB        顯示記憶體用量上限；未指定時以顯示卡總量估算
+  -r GB        顯示記憶體用量上限；未指定時以顯示卡的剩餘空間估算
   -p 段數      同時轉錄的段數；未指定時依顯示記憶體估算
   -h           顯示簡短說明
   -help        顯示詳細說明
@@ -82,7 +82,7 @@ def build_parser() -> argparse.ArgumentParser:
         allow_abbrev=False, prog="mtr", usage="mtr 錄音檔 [輸出檔] [選項]", add_help=False, formatter_class=_Formatter,
         description="使用 MOSS-Transcribe-Diarize 將會議錄音轉為逐字稿，並標註整場一致的說話人（P01、P02…）。\n"
                     "每次換人一行：[分:秒] P01：內容（超過一小時為 [時:分:秒]）。",
-        epilog=f"""每段長度與速度（2 小時會議，未指定 -r、-p）：
+        epilog=f"""每段長度與速度（2 小時會議，未指定 -r、-p，顯示卡未被其他程式占用）：
   段越短，可同時轉錄的段數越多、速度越快；但每段內各人的語音較少，
   跨段對應說話人時較容易將同一人分成多個編號。
   RTX 3060 12 GB：high 15 分約 11 分鐘、mid 10 分約 8 分鐘、fast 5 分約 5 分鐘。
@@ -91,9 +91,9 @@ def build_parser() -> argparse.ArgumentParser:
 
 顯示記憶體估算（詳見 README）：
   同時轉錄段數 =（可用量 − 保留 0.6 GB − 權重 1.69 GB）÷ 每段用量，無條件捨去
-  可用量：指定 -r 時為 -r；未指定時為顯示卡總量。
+  可用量：指定 -r 時為 -r；未指定時為啟動時顯示卡的剩餘空間。
   每段用量以最長一段（段長 + {TOLERANCE} 秒）估算。
-  未指定 -m 時，容納得下 high 就用 high，否則依序改用 mid、fast；段數為可容納的最大值。
+  未指定 -m 時，可用量 {HIGH_MIN_GIB} GB 以上用 high，不足時用 mid，容納不下 mid 時用 fast；段數為可容納的最大值。
   指定 -p 時即同時轉錄該段數，容納不下時會顯示錯誤；未指定 -m 時改選可容納 -p 段的最長段長。
 
 設定優先順序：指令參數 > 環境變數 > 專案資料夾的 .env > 預設值。
@@ -136,7 +136,10 @@ def choose_segment(cfg, mem, budget: float) -> tuple[float, int, str]:
     from .memory import OUTPUT_TOKENS_PER_SECOND
     if cfg.minutes is None:
         need = cfg.parallel or 1
-        for name, minutes in MODES.items():
+        modes = list(MODES.items())
+        if budget < HIGH_MIN_GIB:            # 顯示記憶體較少時，以 mid 同時轉錄多段比 high 單段快
+            modes = modes[1:]
+        for name, minutes in modes:
             batch = mem.batch_size(minutes * 60 + TOLERANCE, budget)
             if batch >= need:
                 return minutes * 60, cfg.parallel or batch, f"依顯示記憶體自動選擇 {name}"
@@ -156,7 +159,7 @@ def choose_segment(cfg, mem, budget: float) -> tuple[float, int, str]:
     batch = mem.batch_size(longest, budget)
     if batch == 0:
         sys.exit(f"顯示記憶體不足：{budget:.1f} GB 最長只能容納 {mem.max_seconds(budget) / 60:.1f} 分鐘的一段，"
-                 "請以 -m 指定更短的分鐘數或調高 -r")
+                 "請以 -m 指定更短的分鐘數、關閉其他使用顯示卡的程式，或調高 -r")
     if cfg.parallel and cfg.parallel > batch:
         sys.exit(f"顯示記憶體不足：{budget:.1f} GB 在每段 {cfg.minutes:g} 分鐘時最多同時轉錄 {batch} 段，"
                  f"無法同時轉錄 {cfg.parallel} 段；請減少 -p、調高 -r，或以 -m 選擇較短的段長")
@@ -250,9 +253,10 @@ def _run(args):
     asr_dir, speaker_dir = ensure_weights(WEIGHTS_DIR, log)
     mem = MemoryModel.from_model_dir(asr_dir)
     total_vram = torch.cuda.get_device_properties(0).total_memory / GIB
+    free = torch.cuda.mem_get_info()[0] / GIB
     if cfg.max_vram_gb is None:
-        budget = total_vram
-        vram_note = f"以顯示卡總量 {budget:.1f} GB 估算"
+        budget = free
+        vram_note = f"以剩餘空間 {free:.1f} GB 估算（總量 {total_vram:.1f} GB）"
     else:
         budget = min(cfg.max_vram_gb, total_vram)
         if cfg.max_vram_gb > total_vram:
@@ -263,7 +267,6 @@ def _run(args):
     longest = seconds + TOLERANCE
     log(f"{why}：每段 {seconds / 60:g} 分鐘（±{TOLERANCE} 秒），同時轉錄 {batch} 段；"
         f"顯示記憶體{vram_note}，預估峰值 {mem.peak_gib(longest, batch):.1f} GB")
-    free = torch.cuda.mem_get_info()[0] / GIB
     if free < mem.peak_gib(longest, batch):
         log(f"⚠ 顯示卡目前僅剩 {free:.1f} GB 可用，不足時會自動減少同時轉錄的段數")
 

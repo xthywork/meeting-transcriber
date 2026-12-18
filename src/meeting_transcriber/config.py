@@ -13,13 +13,14 @@ WEIGHTS_DIR = PROJECT_DIR / "weights"   # 模型權重與下載暫存一律放�
 # 每段長度（分鐘），由長到短；自動選擇時依此順序
 MODES = {"high": 15, "mid": 10, "fast": 5}
 TOLERANCE = 30          # 切點可前後移動的秒數，在範圍內選擇最長的停頓
+HIGH_MIN_GIB = 7        # 自動選擇：可用量不足 7 GB 時不選 high，從 mid 開始
 VERIFIED_MINUTES = 15   # 已驗證的最長段長；實測 20 分鐘容易連續重複、30 分鐘會遺漏結尾
 
 
 @dataclass(frozen=True)
 class Settings:
     minutes: float | None       # None：依顯示記憶體自動選擇
-    max_vram_gb: float | None   # None：顯示卡總量
+    max_vram_gb: float | None   # None：啟動時顯示卡的剩餘空間
     parallel: int | None        # None：依顯示記憶體估算
     min_silence: float
 
@@ -57,11 +58,11 @@ def add_arguments(ap: argparse.ArgumentParser):
     modes = "、".join(f"{k}（{v}\u00a0分鐘）" for k, v in MODES.items())
     ap.add_argument("-m", "--mode", metavar="模式",
                     help=f"每段長度：{modes}，或分鐘數（例如 -m 7）。切點選在 ±{TOLERANCE} 秒內最長的停頓。"
-                         "未指定時依顯示記憶體自動選擇：容納得下 high 就用 high，否則依序改用 mid、fast。"
+                         "未指定時依顯示記憶體自動選擇：可用量 7\u00a0GB 以上用 high，不足時用 mid，容納不下 mid 時用 fast。"
                          "段越短速度越快，但同一說話人越容易被分成多個編號。環境變數 MTR_MODE")
     ap.add_argument("-r", "--max-vram", metavar="GB",
                     help="顯示記憶體用量上限（GB），並以此估算同時轉錄的段數。"
-                         "未指定時以顯示卡總量估算。環境變數 MTR_MAX_VRAM_GB")
+                         "未指定時以啟動時顯示卡的剩餘空間估算。環境變數 MTR_MAX_VRAM_GB")
     ap.add_argument("-p", "--parallel", metavar="段數",
                     help="同時轉錄的段數（未指定時依顯示記憶體估算）。容納不下時會顯示錯誤與可容納的段數；"
                          "未指定 -m 時改選可容納該段數的最長段長。環境變數 MTR_PARALLEL")

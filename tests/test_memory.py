@@ -10,7 +10,7 @@ from meeting_transcriber.memory import MemoryModel
 # MOSS-Transcribe-Diarize 0.9B 的實際參數（from_model_dir 讀出來的值）
 MEM = MemoryModel(weights_gib=1.69, input_tokens_per_second=13.3, kv_bytes_per_token=112 * 1024,
                   context_tokens=131072)
-BUDGET_12GB = 11.62      # 未指定 -r 時以顯示卡總量估算
+BUDGET_12GB = 11.62      # 12 GB 顯示卡未被其他程式占用時的剩餘空間
 
 
 def cfg(minutes=None, parallel=None):
@@ -43,6 +43,11 @@ def test_mode_too_large_for_budget_errors():
         choose_segment(cfg(minutes=10, parallel=5), MEM, 11.62)
 
 
+@pytest.mark.parametrize("budget,minutes", [(6.9, 10), (7.0, 15), (4.2, 5)])
+def test_below_7gb_starts_from_mid(budget, minutes):
+    assert choose_segment(cfg(), MEM, budget)[0] == minutes * 60
+
+
 def test_no_room_for_one_fast_segment_errors():
     with pytest.raises(SystemExit):
         choose_segment(cfg(), MEM, 3.0)
@@ -56,7 +61,7 @@ def test_max_seconds_fits_one_segment():
 # README「可同時轉錄的段數」表格：-r 為欄、每段分鐘數為列；AUTO 為未指定 -m 時自動選擇的格子
 R_COLUMNS = [4, 6, 8, 10, 12, 16, 20, 24, 32]
 TABLE = {5: [1, 3, 5, 7, 9, 12, 16, 20, 28], 10: [0, 1, 2, 3, 4, 6, 8, 10, 14], 15: [0, 1, 1, 2, 3, 4, 6, 7, 10]}
-AUTO = {4: 5, 6: 15, 8: 15, 10: 15, 12: 15, 16: 15, 20: 15, 24: 15, 32: 15}
+AUTO = {4: 5, 6: 10, 8: 15, 10: 15, 12: 15, 16: 15, 20: 15, 24: 15, 32: 15}
 
 
 @pytest.mark.parametrize("minutes", TABLE)
