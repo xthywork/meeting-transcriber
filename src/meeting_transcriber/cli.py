@@ -10,6 +10,7 @@ import warnings
 from pathlib import Path
 
 from . import __version__
+from .update import FLAGS as UPDATE_FLAGS, update
 from .memory import FREE_RESERVED_GIB, OUTPUT_TOKENS_PER_SECOND, RESERVED_GIB
 from .config import (HIGH_MIN_GIB, IS_SOURCE_INSTALL, MODES, TOLERANCE, VERIFIED_MINUTES, WEIGHTS_DIR, add_arguments,
                      load_settings)
@@ -34,6 +35,7 @@ SHORT_HELP = f"""用法：mtr 錄音檔 [輸出檔] [選項]
   -h           顯示簡短說明
   -help        顯示詳細說明
   -v           顯示版本
+  --update     更新至最新版
 
   選項可放在錄音檔與輸出檔的前面、中間或後面。
 """
@@ -50,6 +52,14 @@ class _ShortHelp(argparse.Action):
     def __call__(self, parser, namespace, values, option_string=None):
         print(SHORT_HELP, end="")
         parser.exit()
+
+
+class _Update(argparse.Action):
+    def __init__(self, option_strings, dest, **kwargs):
+        super().__init__(option_strings, dest, nargs=0, default=argparse.SUPPRESS, help="更新至最新版")
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        parser.exit(update())
 
 
 class _Formatter(argparse.RawDescriptionHelpFormatter):
@@ -116,6 +126,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("-h", action=_ShortHelp)
     ap.add_argument("-help", "--help", action="help", help="顯示詳細說明")
     ap.add_argument("-v", "-V", "--version", action="version", version=f"mtr {__version__}", help="顯示版本")
+    ap.add_argument("--update", action=_Update)
     return ap
 
 
@@ -211,6 +222,8 @@ def main():
     if len(sys.argv) == 1:
         print(SHORT_HELP, end="")
         sys.exit(2)
+    if len(sys.argv) == 2 and sys.argv[1] in UPDATE_FLAGS:     # mtr update、mtr -update、mtr --update
+        sys.exit(update())
     try:
         _run(build_parser().parse_intermixed_args())
     except KeyboardInterrupt:

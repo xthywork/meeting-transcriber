@@ -1,3 +1,4 @@
+import sys
 from pathlib import Path
 
 import pytest
@@ -38,3 +39,19 @@ def test_output_folder_uses_audio_name(tmp_path):
 
 def test_output_file_is_used_as_given():
     assert resolve_output(Path("會議.m4a"), "週會.md") == Path("週會.md")
+
+
+@pytest.mark.parametrize("flag", ["update", "-update", "--update"])
+def test_update_forms(flag, monkeypatch):
+    import meeting_transcriber.cli as cli
+    called = []
+    monkeypatch.setattr(cli, "update", lambda: called.append(flag) or 0)
+    monkeypatch.setattr(sys, "argv", ["mtr", flag])
+    with pytest.raises(SystemExit) as e:
+        cli.main()
+    assert e.value.code == 0 and called == [flag]
+
+
+def test_help_lists_only_double_dash_update():
+    text = build_parser().format_help()
+    assert "--update" in text and " -update" not in text
