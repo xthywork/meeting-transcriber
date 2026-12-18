@@ -23,7 +23,7 @@ os.environ["HF_HOME"] = str(WEIGHTS_DIR / ".cache" / "huggingface")
 os.environ["CUDA_CACHE_PATH"] = str(WEIGHTS_DIR / ".cache" / "nv")
 warnings.filterwarnings("ignore")      # 相依套件的棄用提醒，與使用者無關
 
-SHORT_HELP = f"""用法：mtr 錄音檔 [輸出檔] [選項]
+SHORT_HELP = f"""用法：mtr [選項] 錄音檔 [輸出檔]
 
   錄音檔       ffmpeg 可讀取的錄音或影片檔
   輸出檔       逐字稿存檔位置，可寫相對路徑（./、../）或絕對路徑（/、~/）；
@@ -91,7 +91,7 @@ class _Parser(argparse.ArgumentParser):
 
 def build_parser() -> argparse.ArgumentParser:
     ap = _Parser(
-        allow_abbrev=False, prog="mtr", usage="mtr 錄音檔 [輸出檔] [選項]", add_help=False, formatter_class=_Formatter,
+        allow_abbrev=False, prog="mtr", usage="mtr [選項] 錄音檔 [輸出檔]", add_help=False, formatter_class=_Formatter,
         description="使用 MOSS-Transcribe-Diarize 將會議錄音轉為逐字稿，並標註整場一致的說話人（P01、P02…）。\n"
                     "每次換人一行：[分:秒] P01：內容（超過一小時為 [時:分:秒]）。",
         epilog=f"""每段長度與速度（2 小時會議，未指定 -r、-p，顯示卡未被其他程式占用）：
@@ -116,9 +116,9 @@ def build_parser() -> argparse.ArgumentParser:
   mtr 會議.m4a                     存為 ./會議.md
   mtr 會議.m4a ./紀錄/週會.md      存為 ./紀錄/週會.md
   mtr 會議.m4a ~/紀錄/             存為 ~/紀錄/會議.md
-  mtr 會議.m4a -m fast
+  mtr -m fast 會議.m4a
   mtr -m 7 -r 10 會議.m4a ./紀錄/
-  mtr 會議.m4a ./週會.md -m fast -p 4""")
+  mtr -m fast -p 4 會議.m4a ./週會.md""")
     ap._positionals.title = "參數"
     ap._optionals.title = "選項"
     ap.add_argument("audio", type=Path, metavar="錄音檔", help="錄音檔（支援 ffmpeg 可讀取的格式）")
