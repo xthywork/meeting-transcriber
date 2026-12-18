@@ -81,9 +81,10 @@ NVIDIA 驅動程式需自行安裝。
 - 要放在其他位置時，先將環境變數 `MTR_DIR` 設為該資料夾再執行。
 - 已安裝過時再執行一次，會更新至最新版本。
 
-### 手動安裝
+<details>
+<summary><strong>手動安裝</strong></summary>
 
-#### Linux
+**Linux**
 
 1. 安裝 Git、ffmpeg 與 uv：
 
@@ -99,7 +100,7 @@ NVIDIA 驅動程式需自行安裝。
    uv tool install -e ~/meeting-transcriber --python 3.12
    ```
 
-#### Windows
+**Windows**
 
 1. 在 PowerShell 執行：
 
@@ -119,6 +120,8 @@ NVIDIA 驅動程式需自行安裝。
 
 3. 再次關閉並重新開啟 PowerShell 後，即可使用 `mtr`。
 
+</details>
+
 ### 模型
 
 - 第一次執行時會自動下載兩個模型（共約 1.9 GB），之後不需再下載。
@@ -130,7 +133,8 @@ NVIDIA 驅動程式需自行安裝。
 | 轉錄模型 MOSS-Transcribe-Diarize | 將語音轉為文字，並區分同一段內的說話人 | 約 1.8 GB | [OpenMOSS-Team/MOSS-Transcribe-Diarize](https://huggingface.co/OpenMOSS-Team/MOSS-Transcribe-Diarize) |
 | 聲紋模型 ECAPA-TDNN | 判斷不同段的聲音是否屬於同一人 | 約 80 MB | [speechbrain/spkrec-ecapa-voxceleb](https://huggingface.co/speechbrain/spkrec-ecapa-voxceleb) |
 
-### 檔案存放位置
+<details>
+<summary><strong>檔案存放位置</strong></summary>
 
 | 內容 | 位置 |
 |---|---|
@@ -142,12 +146,17 @@ NVIDIA 驅動程式需自行安裝。
 
 `mtr` 執行時只會寫入 `weights/` 與逐字稿，不會寫入系統的其他位置。
 
-### 搬移與移除
+</details>
+
+<details>
+<summary><strong>搬移與移除</strong></summary>
 
 - **搬移**：`mtr` 直接執行專案資料夾內的程式碼，安裝後請勿移動或重新命名專案資料夾。
   - 需要搬移時，搬移後在新位置重新執行 `uv tool install -e <專案資料夾> --python 3.12`。
 - **移除**：執行 `uv tool uninstall meeting-transcriber`，再刪除專案資料夾。
   - uv 會保留下載過的套件以加快日後安裝；如需釋放空間，執行 `uv cache prune`。
+
+</details>
 
 ### 更新
 
@@ -274,7 +283,8 @@ mtr -m fast -p 4 會議.m4a ./紀錄/     # 每段 5 分鐘，同時轉錄 4 段
 
 ## 常見問題
 
-#### 出現「顯示記憶體不足」時該怎麼做？
+<details>
+<summary><strong>出現「顯示記憶體不足」時該怎麼做？</strong></summary>
 
 訊息會說明目前的限制與建議的調整方式。可以：
 
@@ -282,18 +292,29 @@ mtr -m fast -p 4 會議.m4a ./紀錄/     # 每段 5 分鐘，同時轉錄 4 段
 - 減少 `-p`。
 - 以 `-m` 選擇較短的段長，例如 `-m fast`。
 
-#### 逐字稿出現只有一兩句話的 Pxx？
+</details>
+
+<details>
+<summary><strong>逐字稿出現只有一兩句話的 Pxx？</strong></summary>
 
 - 某人在某一段只說了很短的話時，聲紋不足以辨認，會被視為新的說話人。
 - 改用 `-m high` 可以減少這種情況。
 
-#### 出現「找不到 mtr」？
+</details>
+
+<details>
+<summary><strong>出現「找不到 mtr」？</strong></summary>
 
 執行 `uv tool update-shell`，關閉終端機後重新開啟。
 
-#### 是否支援沒有 NVIDIA 顯示卡的電腦？
+</details>
+
+<details>
+<summary><strong>是否支援沒有 NVIDIA 顯示卡的電腦？</strong></summary>
 
 目前僅支援配備 NVIDIA 顯示卡的 Linux 與 Windows 電腦。
+
+</details>
 
 ---
 
