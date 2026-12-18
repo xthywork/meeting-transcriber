@@ -6,3 +6,4 @@ dist/
 .env
 .pytest_cache/
 uv.lock
+output/

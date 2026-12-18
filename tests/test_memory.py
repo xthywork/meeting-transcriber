@@ -1,4 +1,4 @@
-"""顯示記憶體估算：數字須與 README 的表格一致（RTX 3060 12 GB，總量 11.62 GB）。"""
+"""顯示記憶體估算（RTX 3060 12 GB，總量 11.62 GB）。"""
 from types import SimpleNamespace
 
 import pytest
@@ -58,19 +58,19 @@ def test_max_seconds_fits_one_segment():
     assert MEM.batch_size(s, 4.0) == 1 and MEM.batch_size(s + 1, 4.0) == 0
 
 
-# README「可同時轉錄的段數」表格：-r 為欄、每段分鐘數為列；AUTO 為未指定 -m 時自動選擇的格子
+# 各種 -r 下可同時轉錄的段數：-r 為欄、每段分鐘數為列；AUTO 為未指定 -m 時自動選擇的段長
 R_COLUMNS = [4, 6, 8, 10, 12, 16, 20, 24, 32]
 TABLE = {5: [1, 3, 5, 7, 9, 12, 16, 20, 28], 10: [0, 1, 2, 3, 4, 6, 8, 10, 14], 15: [0, 1, 1, 2, 3, 4, 6, 7, 10]}
 AUTO = {4: 5, 6: 10, 8: 15, 10: 15, 12: 15, 16: 15, 20: 15, 24: 15, 32: 15}
 
 
 @pytest.mark.parametrize("minutes", TABLE)
-def test_readme_table(minutes):
+def test_batch_table(minutes):
     assert [MEM.batch_size(minutes * 60 + TOLERANCE, r) for r in R_COLUMNS] == TABLE[minutes]
 
 
 @pytest.mark.parametrize("r", R_COLUMNS)
-def test_readme_table_auto_choice(r):
+def test_batch_table_auto_choice(r):
     seconds, batch, _ = choose_segment(cfg(), MEM, r)
     assert (seconds, batch) == (AUTO[r] * 60, TABLE[AUTO[r]][R_COLUMNS.index(r)])
 
