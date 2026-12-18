@@ -26,6 +26,11 @@ def update() -> int:
         if not shutil.which(tool):
             sys.exit(f"找不到 {tool}，無法自動更新")
 
+    if _git("rev-parse", "--abbrev-ref", "@{u}").returncode:      # 目前分支沒有對應的遠端分支
+        branch = _git("rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
+        sys.exit(f"目前在 {branch} 分支，沒有對應的遠端分支，無法自動更新；"
+                 f"請先切換到 main（git -C \"{PROJECT_DIR}\" switch main）再更新")
+
     print(f"更新 {PROJECT_DIR}", file=sys.stderr, flush=True)
     before = _git("rev-parse", "HEAD").stdout.strip()
     pull = _git("pull", "--ff-only")
