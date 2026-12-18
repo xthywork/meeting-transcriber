@@ -1,16 +1,16 @@
-"""以 CUDA Graph 執行貪婪解碼（實驗中）。
+"""以 CUDA Graph 執行貪婪解碼。
 
 原本每產生一個 token，Python 要對 GPU 下達約 1,400 個指令，每步約 22 ms 都花在 CPU 下指令。
 這裡把一步解碼錄成 CUDA Graph，之後每步只需重播一次。
 prefill 仍用原本的 forward，KV 寫在 kvcache.py 預先配置好的空間；
 注意力只讀到目前長度所在的區間（每 BUCKET 個 token 一張 graph），避免每步讀完整個預留空間。
+graph 在每批轉錄時當場錄製（每張數十毫秒），不需事先編譯。
+設定環境變數 MTR_DECODE=hf 可改回 Transformers 的 generate（用於對照）。
 """
-import os
 import torch
 
 BUCKET = 1024
-CHECK_EVERY = 32
-EAGER = bool(os.environ.get("GRAPHDECODE_EAGER"))        # 每隔幾步回到 CPU 檢查是否全部結束
+CHECK_EVERY = 32        # 每隔幾步回到 CPU 檢查是否全部結束
 
 
 @torch.inference_mode()
@@ -118,10 +118,7 @@ def generate(model, inputs, max_new_tokens: int, eos: set[int], penalty: float =
     n = 1
     while n < max_new_tokens:
         S = min(cap, -(-(L + n + 1) // BUCKET) * BUCKET)            # 涵蓋位置 0..L+n 的最小 bucket
-        if EAGER:
-            one_step(S)
-        else:
-            graph_for(S).replay()
+        graph_for(S).replay()
         n += 1
         if n % CHECK_EVERY == 0 and bool(finished.all()):
             break
@@ -145,3 +142,4 @@ def _rotate_half(x):
 def _pad(model):
     p = model.generation_config.pad_token_id
     return p if p is not None else model.config.text_config.pad_token_id
+

@@ -76,7 +76,7 @@ class Transcriber:
         kvcache.CAPACITY = prompt_len + limit
         try:
             with torch.inference_mode():
-                if os.environ.get("MTR_DECODE") == "graph":
+                if os.environ.get("MTR_DECODE") != "hf":   # 預設以 CUDA Graph 解碼
                     new = graphdecode.generate(self.model, inputs, limit, self.eos, penalty)
                 else:
                     new = self.model.generate(**inputs, max_new_tokens=limit, do_sample=False,
