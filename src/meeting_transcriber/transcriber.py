@@ -10,7 +10,7 @@ import numpy as np
 import torch
 from transformers import Qwen2Tokenizer, WhisperFeatureExtractor
 
-from . import graphdecode, kvcache
+from . import graphdecode, kvcache, specdecode
 from .audio import SAMPLE_RATE, quietest_split
 from .memory import MemoryModel
 from .moss.modeling import MossTranscribeDiarizeForConditionalGeneration
@@ -113,12 +113,12 @@ class Transcriber:
             tokenize=False, add_generation_prompt=True)
         eos = self.model.generation_config.eos_token_id
         self.eos = set(eos if isinstance(eos, list) else [eos])
-        # 預設以 CUDA Graph 解碼；模型結構不符或設定 MTT_DECODE=hf 時改用 Transformers 的 generate
-        self.fast_decode = os.environ.get("MTT_DECODE") != "hf"
-        if self.fast_decode:
+        # 兩種 CUDA Graph 解碼共用相同的模型結構與生成設定檢查。
+        self.decode_mode = os.environ.get("MTT_DECODE", "spec")
+        if self.decode_mode != "hf":
             reason = graphdecode.unsupported_reason(self.model.config.text_config, self.model.generation_config)
             if reason:
-                self.fast_decode = False
+                self.decode_mode = "hf"
                 log(f"  ⚠ {reason}，與加速解碼不符，改用一般解碼（較慢）")
 
     def _generate(self, audios: list[np.ndarray], penalty: float) -> list[tuple[str, bool]]:
@@ -128,15 +128,10 @@ class Transcriber:
         padded = [np.pad(a, (0, n - len(a))) for a in audios]
         inputs = self.processor(text=[self.prompt] * len(padded), audio=padded, return_tensors="pt").to("cuda")
         inputs["input_features"] = inputs["input_features"].to(torch.bfloat16)
-        prompt_len = inputs["input_ids"].shape[1]
         limit = self.mem.max_new_tokens(n / SAMPLE_RATE)
-        kvcache.CAPACITY = prompt_len + limit
         try:
             with torch.inference_mode():
-                new = self._fast_generate(inputs, limit, penalty) if self.fast_decode else None
-                if new is None:
-                    new = self.model.generate(**inputs, max_new_tokens=limit, do_sample=False,
-                                              repetition_penalty=penalty)[:, prompt_len:]
+                new = self._decode(inputs, limit, penalty)
         finally:
             kvcache.CAPACITY = 0
         results = []
@@ -148,19 +143,28 @@ class Transcriber:
         torch.cuda.empty_cache()
         return results
 
-    def _fast_generate(self, inputs, limit: int, penalty: float):
-        """以 CUDA Graph 解碼；顯示記憶體不足照常拋出（由呼叫端減少同時段數），
-        其他錯誤（例如環境不支援）則提示後回傳 None，之後全部改用一般解碼。"""
-        try:
-            return graphdecode.generate(self.model, inputs, limit, self.eos, penalty)
-        except torch.cuda.OutOfMemoryError:
-            raise
-        except Exception as e:
-            detail = (str(e).strip().splitlines() or [""])[0][:200]
-            self.log(f"  ⚠ 加速解碼發生錯誤（{type(e).__name__}: {detail}），改用一般解碼（較慢）")
-            self.fast_decode = False
-        torch.cuda.empty_cache()        # 在 except 之外：錯誤物件釋放後，失敗那次的 KV 才會真正釋放
-        return None
+    def _decode(self, inputs, limit: int, penalty: float):
+        """推測解碼 → 逐步 CUDA Graph → 一般解碼。失敗的方式之後停用，顯示記憶體不足則由呼叫端縮小批次。"""
+        prompt_len = inputs["input_ids"].shape[1]
+        while self.decode_mode != "hf":
+            # 重新轉錄只跳過這一次推測解碼，不影響下一批。
+            spec = self.decode_mode == "spec" and penalty == 1.0
+            decoder = specdecode if spec else graphdecode
+            kvcache.CAPACITY = prompt_len + limit + (specdecode.KV_EXTRA if spec else 0)
+            try:
+                return decoder.generate(self.model, inputs, limit, self.eos, penalty)
+            except torch.cuda.OutOfMemoryError:
+                raise
+            except Exception as e:
+                detail = (str(e).strip().splitlines() or [""])[0][:200]
+                self.decode_mode = "graph" if spec else "hf"
+                current, fallback = ("推測解碼", "逐步 CUDA Graph 解碼") if spec else ("逐步 CUDA Graph 解碼", "一般解碼（較慢）")
+                self.log(f"  ⚠ {current}發生錯誤（{type(e).__name__}: {detail}），改用{fallback}")
+            torch.cuda.empty_cache()    # 離開 except 後，失敗那次的 KV 才會釋放
+
+        kvcache.CAPACITY = prompt_len + limit
+        return self.model.generate(**inputs, max_new_tokens=limit, do_sample=False,
+                                   repetition_penalty=penalty)[:, prompt_len:]
 
     def _run_batches(self, jobs: list[dict], batch: int, penalty: float):
         """jobs 依長度由長到短分批；顯示記憶體不足時將該批減半後重試。結果寫入 job["text"]、job["fail"]。"""
