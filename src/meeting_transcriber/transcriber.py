@@ -22,9 +22,10 @@ PROMPT = ("请将音频转写为文本，每一段需以起始时间戳和说话
 REPETITION_PENALTY = 1.0
 RETRY_REPETITION_PENALTY = 1.05
 MAX_SPLIT_DEPTH = 2          # 重新轉錄仍失敗時切半，最多兩層（通常約為原段長的 1/4）
-_HEAD = re.compile(r"\[(\d+(?:\.\d+)?)\]\[(S\d+)\]")         # 句首：[開始秒數][說話人]
-_TAIL = re.compile(r"\[(\d+(?:\.\d+)?)\]\s*$")                 # 句尾：[結束秒數]
-_LEFTOVER = re.compile(r"\[[^\[\]]{0,12}\]")                       # 句中殘留的格式不正確的標記
+_NUMBER = re.compile(r"\d+(?:\.\d+)?")
+_HEAD = re.compile(r"\[([\d.]*)\]\[(S\d+)\]")                  # 句首：[開始秒數][說話人]；秒數另外檢查
+_TAIL = re.compile(r"\[([\d.]*)\]([^\[\]]*)$")                  # 句尾：[結束秒數]，其後可能有標點等殘留
+_LEFTOVER = re.compile(r"\[[\d.]*\]|\[S\d+\]")                    # 句中殘留的時間戳或說話人標記（正文的 [方案B] 等保留）
 # 同一字/詞（1–4 字，不含標點）在一句之內連續重複 30 次才視為模型卡住。
 # 正常的附和、口吃常連續 5–9 次，曾有實際連說 10 次被誤判而整段重新轉錄；
 # 真正卡住時通常一路重複到輸出上限，另由 hit_limit 判斷。
@@ -52,14 +53,21 @@ def parse_segment(text: str, seg_len: float) -> tuple[list[tuple[float, float, s
     - 超過該段長度的部分為補齊用的靜音，略過。"""
     heads = list(_HEAD.finditer(text))
     issues = int(bool(text[:heads[0].start()].strip())) if heads else 0
-    result = []
+    result, last_end = [], 0.0
     for h, nxt in zip(heads, heads[1:] + [None]):
-        start, speaker = float(h.group(1)), h.group(2)
+        speaker = h.group(2)
+        if _NUMBER.fullmatch(h.group(1)):
+            start = float(h.group(1))
+        else:                       # 開始時間無法辨識：以上一句的結束時間代替
+            start = last_end
+            issues += 1
         body = text[h.end():nxt.start() if nxt else len(text)]
         tail = _TAIL.search(body)
         end = start
-        if tail:
+        if tail and _NUMBER.fullmatch(tail.group(1)):
             end, body = min(max(float(tail.group(1)), start), seg_len), body[:tail.start()]
+            last_end = end
+            issues += bool(tail.group(2).strip())
         else:
             issues += 1
             if nxt is None:

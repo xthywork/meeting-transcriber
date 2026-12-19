@@ -209,15 +209,16 @@ def _check_writable(folder: Path) -> bool:
 
 def _save(path: Path, text: str):
     """先寫入同資料夾的暫存檔，完成後才取代目標檔；寫入失敗時既有檔案保持原狀。"""
-    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")   # 名稱唯一，不會互相覆寫
+    tmp = None
     try:
+        fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")   # 名稱唯一，不會互相覆寫
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
             f.write(text)
         os.replace(tmp, path)
     except OSError as e:
         sys.exit(f"無法寫入逐字稿（{e.strerror or type(e).__name__}）：{path}")
     finally:                        # 失敗或中斷時不留下含逐字稿內容的暫存檔
-        if os.path.exists(tmp):
+        if tmp and os.path.exists(tmp):
             os.unlink(tmp)
 
 
