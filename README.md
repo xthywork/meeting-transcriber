@@ -49,7 +49,7 @@
 | 項目 | 說明 |
 |---|---|
 | 作業系統 | Linux 或 Windows 10／11（64 位元） |
-| NVIDIA 顯示卡 | 顯示記憶體至少約 4 GB，建議 8 GB以上；需安裝 570 版以上的 NVIDIA 驅動程式 |
+| NVIDIA 顯示卡 | RTX 20 系列以後；顯示記憶體至少約 4 GB，建議 8 GB以上；需安裝 570 版以上的 NVIDIA 驅動程式 |
 | [Git](https://git-scm.com/) | 用於下載 `mtr` |
 | [ffmpeg](https://ffmpeg.org/) | 用於讀取錄音檔 |
 | [uv](https://docs.astral.sh/uv/) | 用於安裝 `mtr` 與所需的 Python 套件 |
