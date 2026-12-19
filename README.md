@@ -147,6 +147,38 @@ NVIDIA 驅動程式需自行安裝。
 <details>
 <summary><strong>檔案存放位置</strong></summary>
 
+專案資料夾的結構：
+
+```
+meeting-transcriber/
+├── README.md               使用說明
+├── CHANGELOG.md            更新紀錄
+├── LICENSE                 授權條款
+├── pyproject.toml          套件設定與版本
+├── .env.example            設定檔範例
+├── .gitignore
+├── install.sh              一鍵安裝（Linux）
+├── install.ps1             一鍵安裝（Windows）
+├── src/meeting_transcriber/
+│   ├── __init__.py
+│   ├── cli.py              指令與說明文字
+│   ├── config.py           選項與環境變數
+│   ├── audio.py            讀取錄音、依停頓切段
+│   ├── transcriber.py      轉錄流程與自動重新轉錄
+│   ├── graphdecode.py      加速解碼
+│   ├── kvcache.py          解碼用的記憶體配置
+│   ├── memory.py           估算同時轉錄的段數
+│   ├── speakers.py         以聲紋統一說話人編號
+│   ├── weights.py          下載與檢查模型
+│   ├── update.py           mtr --update
+│   └── moss/               轉錄模型的程式碼
+│       ├── __init__.py
+│       ├── configuration.py
+│       ├── modeling.py
+│       └── processing.py
+└── weights/                模型與快取（首次執行時自動建立）
+```
+
 | 內容 | 位置 |
 |---|---|
 | 程式碼 | 專案資料夾 |
