@@ -10,7 +10,7 @@ graph 在每批轉錄時當場錄製（每張數十毫秒），不需事先編�
 矩陣乘法、殘差併入輸出投影），每層的 GPU 指令由約 50 個減為約 20 個。
 設定環境變數 MTR_DECODE=hf 可改回 Transformers 的 generate（用於對照）。
 模型結構或預設生成設定與這裡手寫的計算不符時（見 unsupported_reason），一律改用 Transformers 的 generate；
-升級 Transformers、PyTorch 或更換模型後，以 tools/verify_decode.py 比對兩者的速度與輸出。
+升級 Transformers、PyTorch 或更換模型後，需比對兩者的速度與輸出。
 """
 from types import SimpleNamespace
 
