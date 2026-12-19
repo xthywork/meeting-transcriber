@@ -1,4 +1,4 @@
-"""mtr --update：以 git 下載最新版，再以 uv 重新安裝（相依套件有變動時一併更新）。"""
+"""mtt --update：以 git 下載最新版，再以 uv 重新安裝（相依套件有變動時一併更新）。"""
 import shutil
 import subprocess
 import sys
@@ -41,7 +41,7 @@ def update() -> int:
     after = _git("rev-parse", "HEAD").stdout.strip()
     latest = _project_version()
     if before == after and __version__ == latest:
-        print(f"已是最新版本（mtr {latest}）", file=sys.stderr)
+        print(f"已是最新版本（mtt {latest}）", file=sys.stderr)
         return 0
 
     # 可編輯安裝會直接使用新的程式碼，但版本資訊與相依套件需重新安裝才會更新
@@ -50,6 +50,6 @@ def update() -> int:
     install = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
     if install.returncode:
         sys.exit("程式碼已更新，但重新安裝失敗：\n" + install.stderr.strip() +
-                 "\n請關閉其他正在執行的 mtr 後執行：\n  " + " ".join(f'"{c}"' if " " in c else c for c in cmd))
-    print(f"已更新：mtr {__version__} → {latest}", file=sys.stderr)
+                 "\n請關閉其他正在執行的 mtt 後執行：\n  " + " ".join(f'"{c}"' if " " in c else c for c in cmd))
+    print(f"已更新：mtt {__version__} → {latest}", file=sys.stderr)
     return 0

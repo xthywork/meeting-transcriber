@@ -1,6 +1,6 @@
-# mtr：會議錄音轉逐字稿
+# mtt：會議錄音轉逐字稿
 
-`mtr` 在本機將多人會議錄音轉為逐字稿，並標註每句話的說話人。
+`mtt` 在本機將多人會議錄音轉為逐字稿，並標註每句話的說話人。
 
 ```
 [00:14] P02：這個版本下周可以上線嗎？
@@ -50,9 +50,9 @@
 |---|---|
 | 作業系統 | Linux（64 位元） |
 | NVIDIA 顯示卡 | RTX 30 系列以後；顯示記憶體至少約 4 GB，建議 8 GB以上；需安裝 570 版以上的 NVIDIA 驅動程式 |
-| [Git](https://git-scm.com/) | 用於下載 `mtr` |
+| [Git](https://git-scm.com/) | 用於下載 `mtt` |
 | [ffmpeg](https://ffmpeg.org/) | 用於讀取錄音檔 |
-| [uv](https://docs.astral.sh/uv/) | 用於安裝 `mtr` 與所需的 Python 套件 |
+| [uv](https://docs.astral.sh/uv/) | 用於安裝 `mtt` 與所需的 Python 套件 |
 
 ---
 
@@ -60,7 +60,7 @@
 
 ### 一鍵安裝
 
-會自動安裝缺少的 Git、ffmpeg、uv，將專案下載到家目錄的 `meeting-transcriber` 資料夾，再安裝 `mtr`。
+會自動安裝缺少的 Git、ffmpeg、uv，將專案下載到家目錄的 `meeting-transcriber` 資料夾，再安裝 `mtt`。
 NVIDIA 驅動程式需自行安裝。
 
 Ubuntu／Debian 可直接執行；其他發行版請先自行安裝 git 與 ffmpeg：
@@ -71,8 +71,8 @@ curl -LsSf https://raw.githubusercontent.com/xthywork/meeting-transcriber/main/i
 
 安裝之後：
 
-- 完成後關閉並重新開啟終端機，即可使用 `mtr`。
-- 要放在其他位置時，先將環境變數 `MTR_DIR` 設為該資料夾再執行。
+- 完成後關閉並重新開啟終端機，即可使用 `mtt`。
+- 要放在其他位置時，先將環境變數 `MTT_DIR` 設為該資料夾再執行。
 - 已安裝過時再執行一次，會更新至最新版本。
 
 ### 更新
@@ -80,9 +80,11 @@ curl -LsSf https://raw.githubusercontent.com/xthywork/meeting-transcriber/main/i
 - **自動更新**：下載最新版並重新安裝，相依套件有變動時一併更新。
 
   ```bash
-  mtr --update
+  mtt --update
   ```
 
+- **從 0.x 版更新**：1.0.0 起指令由 `mtr` 改名為 `mtt`（Ubuntu 內建同名的網路診斷工具 `mtr`）。
+  執行舊的 `mtr --update` 更新後，改用 `mtt`；環境變數與 `.env` 的 `MTR_` 開頭也改為 `MTT_`。
 - **手動更新**：重新執行一鍵安裝的指令。
   - 若在專案資料夾內自行執行 `git pull`，之後需再執行 `uv tool install -e <專案資料夾> --python 3.12 --reinstall-package meeting-transcriber`，版本資訊與相依套件才會更新。
 
@@ -141,7 +143,7 @@ meeting-transcriber/
 │   ├── memory.py           估算同時轉錄的段數
 │   ├── speakers.py         以聲紋統一說話人編號
 │   ├── weights.py          下載與檢查模型
-│   ├── update.py           mtr --update
+│   ├── update.py           mtt --update
 │   └── moss/               轉錄模型的程式碼
 │       ├── __init__.py
 │       ├── configuration.py
@@ -158,14 +160,14 @@ meeting-transcriber/
 | Python 與相關套件（約 7 GB） | 由 uv 管理，執行 `uv tool dir` 可查看位置 |
 | 逐字稿 | 執行時指定的位置，預設為目前所在的資料夾 |
 
-`mtr` 執行時只會寫入 `weights/` 與逐字稿，不會寫入系統的其他位置。
+`mtt` 執行時只會寫入 `weights/` 與逐字稿，不會寫入系統的其他位置。
 
 </details>
 
 <details>
 <summary><strong>搬移與移除</strong></summary>
 
-- **搬移**：`mtr` 直接執行專案資料夾內的程式碼，安裝後請勿移動或重新命名專案資料夾。
+- **搬移**：`mtt` 直接執行專案資料夾內的程式碼，安裝後請勿移動或重新命名專案資料夾。
   - 需要搬移時，搬移後在新位置重新執行 `uv tool install -e <專案資料夾> --python 3.12`。
 - **移除**：執行 `uv tool uninstall meeting-transcriber`，再刪除專案資料夾。
   - uv 會保留下載過的套件以加快日後安裝；如需釋放空間，執行 `uv cache prune`。
@@ -177,13 +179,13 @@ meeting-transcriber/
 ## 使用方式
 
 ```
-mtr [選項] 錄音檔 [輸出檔]
+mtt [選項] 錄音檔 [輸出檔]
 ```
 
 基本用法（不需任何設定）：
 
 ```bash
-mtr 會議.m4a
+mtt 會議.m4a
 ```
 
 - 完成後，**目前所在的工作目錄**會產生 `會議.md`，即為逐字稿。
@@ -194,10 +196,10 @@ mtr 會議.m4a
 輸出檔可寫相對路徑（`./`、`../`，相對於目前所在的工作目錄）或絕對路徑（`/`、`~/`）：
 
 ```bash
-mtr 會議.m4a
-mtr 會議.m4a ./週會.md
-mtr 會議.m4a ./週會/
-mtr 會議.m4a /data/紀錄/週會.md
+mtt 會議.m4a
+mtt 會議.m4a ./週會.md
+mtt 會議.m4a ./週會/
+mtt 會議.m4a /data/紀錄/週會.md
 ```
 
 - 指定資料夾時（已存在的資料夾，或以 `/` 結尾），檔名沿用錄音檔名。
@@ -225,16 +227,16 @@ mtr 會議.m4a /data/紀錄/週會.md
 範例：
 
 ```bash
-mtr -m fast 會議.m4a                  # 速度優先
-mtr -m high 會議.m4a                  # 說話人辨識準確度優先
-mtr -m 7 -r 10 會議.m4a ./逐字稿.md    # 每段 7 分鐘，顯示記憶體上限 10 GB
-mtr -m fast -p 4 會議.m4a ./紀錄/     # 每段 5 分鐘，同時轉錄 4 段，存到 ./紀錄/會議.md
+mtt -m fast 會議.m4a                  # 速度優先
+mtt -m high 會議.m4a                  # 說話人辨識準確度優先
+mtt -m 7 -r 10 會議.m4a ./逐字稿.md    # 每段 7 分鐘，顯示記憶體上限 10 GB
+mtt -m fast -p 4 會議.m4a ./紀錄/     # 每段 5 分鐘，同時轉錄 4 段，存到 ./紀錄/會議.md
 ```
 
 <details>
 <summary><strong><code>-m</code> 速度與準確度</strong></summary>
 
-`mtr` 會將錄音切成多段，再同時轉錄多段以加快速度。`-m` 設定每段的長度：
+`mtt` 會將錄音切成多段，再同時轉錄多段以加快速度。`-m` 設定每段的長度：
 
 | 寫法 | 每段長度 | 特色 |
 |---|---|---|
@@ -267,14 +269,14 @@ mtr -m fast -p 4 會議.m4a ./紀錄/     # 每段 5 分鐘，同時轉錄 4 段
 <details>
 <summary><strong><code>-r</code> 顯示記憶體</strong></summary>
 
-`-r` 設定 `mtr` 最多使用多少顯示記憶體（GB），程式會依這個數值計算可以同時轉錄幾段。
+`-r` 設定 `mtt` 最多使用多少顯示記憶體（GB），程式會依這個數值計算可以同時轉錄幾段。
 
 - **未指定 `-r`**（建議）：以程式啟動時顯示卡的剩餘空間計算，其他程式已占用的部分不計入。
   程式開始時會顯示「以剩餘空間 X GB 估算」。
 - **指定 `-r 10`**：最多使用 10 GB，並以 10 GB 計算段數。
   適合轉錄時還要執行其他使用顯示卡的程式（例如遊戲、其他 AI 工具），預留空間給它們。
 - 指定的數值超過顯示卡總量時，以總量為準。
-- 執行中若其他程式臨時占用，導致顯示記憶體不足，`mtr` 會自動將同時轉錄的段數減半並繼續執行。
+- 執行中若其他程式臨時占用，導致顯示記憶體不足，`mtt` 會自動將同時轉錄的段數減半並繼續執行。
 
 </details>
 
@@ -315,7 +317,7 @@ mtr -m fast -p 4 會議.m4a ./紀錄/     # 每段 5 分鐘，同時轉錄 4 段
 </details>
 
 <details>
-<summary><strong>出現「找不到 mtr」？</strong></summary>
+<summary><strong>出現「找不到 mtt」？</strong></summary>
 
 執行 `uv tool update-shell`，關閉終端機後重新開啟。
 
@@ -337,19 +339,19 @@ mtr -m fast -p 4 會議.m4a ./紀錄/     # 每段 5 分鐘，同時轉錄 4 段
 ```bash
 # 每段長度：high（15 分）、mid（10 分）、fast（5 分），或分鐘數（建議不超過 15）。
 # 未設定時依顯示記憶體自動選擇。
-# MTR_MODE=mid
+# MTT_MODE=mid
 
 # 顯示記憶體用量上限（GB）。未設定時以程式啟動時顯示卡的剩餘空間估算。
-# MTR_MAX_VRAM_GB=12
+# MTT_MAX_VRAM_GB=12
 
 # 同時轉錄的段數。未設定時依顯示記憶體估算。
-# MTR_PARALLEL=3
+# MTT_PARALLEL=3
 
 # 停頓的最短秒數。
-# MTR_MIN_SILENCE=0.5
+# MTT_MIN_SILENCE=0.5
 ```
 
-- `.env` 須放在專案資料夾內；在任何資料夾執行 `mtr` 都使用同一份設定。
+- `.env` 須放在專案資料夾內；在任何資料夾執行 `mtt` 都使用同一份設定。
 - 同一項設定出現在多處時，優先順序如下：指令參數 → 環境變數 → 專案資料夾的 `.env` → 預設值。
 
 ---
@@ -358,7 +360,7 @@ mtr -m fast -p 4 會議.m4a ./紀錄/     # 每段 5 分鐘，同時轉錄 4 段
 
 Copyright 2026 xthywork
 
-`mtr` 以 [Apache License 2.0](LICENSE) 授權，條款詳見 LICENSE。
+`mtt` 以 [Apache License 2.0](LICENSE) 授權，條款詳見 LICENSE。
 
 - `src/meeting_transcriber/moss/` 內的程式碼來自
   [OpenMOSS-Team/MOSS-Transcribe-Diarize](https://huggingface.co/OpenMOSS-Team/MOSS-Transcribe-Diarize)（revision 10304d9），

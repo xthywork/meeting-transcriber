@@ -1,4 +1,4 @@
-"""mtr：在本機將多人會議錄音轉為標註說話人的逐字稿。"""
+"""mtt：在本機將多人會議錄音轉為標註說話人的逐字稿。"""
 
 from importlib.metadata import PackageNotFoundError, version
 

@@ -1,4 +1,4 @@
-"""mtr：在本機將多人會議錄音轉為標註說話人的逐字稿。"""
+"""mtt：在本機將多人會議錄音轉為標註說話人的逐字稿。"""
 import argparse
 import os
 import shutil
@@ -22,7 +22,7 @@ os.environ["HF_HOME"] = str(WEIGHTS_DIR / ".cache" / "huggingface")
 os.environ["CUDA_CACHE_PATH"] = str(WEIGHTS_DIR / ".cache" / "nv")
 warnings.filterwarnings("ignore")      # 相依套件的棄用提醒，與使用者無關
 
-SHORT_HELP = f"""用法：mtr [選項] 錄音檔 [輸出檔]
+SHORT_HELP = f"""用法：mtt [選項] 錄音檔 [輸出檔]
 
   錄音檔       ffmpeg 可讀取的錄音或影片檔
   輸出檔       逐字稿存檔位置，可寫相對路徑（./、../）或絕對路徑（/、~/）；
@@ -82,7 +82,7 @@ class _Parser(argparse.ArgumentParser):
         for en, zh in _ERRORS.items():
             message = message.replace(en, zh)
         message = message.replace(": ", "：")
-        self.exit(2, f"mtr：{message}\n請執行 mtr -h 查看用法\n")
+        self.exit(2, f"mtt：{message}\n請執行 mtt -h 查看用法\n")
 
     def format_help(self):
         return super().format_help().replace("參數:\n", "參數：\n").replace("選項:\n", "選項：\n")
@@ -90,7 +90,7 @@ class _Parser(argparse.ArgumentParser):
 
 def build_parser() -> argparse.ArgumentParser:
     ap = _Parser(
-        allow_abbrev=False, prog="mtr", usage="mtr [選項] 錄音檔 [輸出檔]", add_help=False, formatter_class=_Formatter,
+        allow_abbrev=False, prog="mtt", usage="mtt [選項] 錄音檔 [輸出檔]", add_help=False, formatter_class=_Formatter,
         description="使用 MOSS-Transcribe-Diarize 將會議錄音轉為逐字稿，並標註整場一致的說話人（P01、P02…）。\n"
                     "每次換人一行：[分:秒] P01：內容（超過一小時為 [時:分:秒]）。",
         epilog=f"""每段長度與速度（2 小時會議，未指定 -r、-p，顯示卡未被其他程式占用）：
@@ -112,12 +112,12 @@ def build_parser() -> argparse.ArgumentParser:
 選項可放在錄音檔與輸出檔的前面、中間或後面。輸出檔已存在時，會先詢問是否覆蓋。
 
 範例：
-  mtr 會議.m4a                     存為 ./會議.md
-  mtr 會議.m4a ./紀錄/週會.md      存為 ./紀錄/週會.md
-  mtr 會議.m4a ~/紀錄/             存為 ~/紀錄/會議.md
-  mtr -m fast 會議.m4a
-  mtr -m 7 -r 10 會議.m4a ./紀錄/
-  mtr -m fast -p 4 會議.m4a ./週會.md""")
+  mtt 會議.m4a                     存為 ./會議.md
+  mtt 會議.m4a ./紀錄/週會.md      存為 ./紀錄/週會.md
+  mtt 會議.m4a ~/紀錄/             存為 ~/紀錄/會議.md
+  mtt -m fast 會議.m4a
+  mtt -m 7 -r 10 會議.m4a ./紀錄/
+  mtt -m fast -p 4 會議.m4a ./週會.md""")
     ap._positionals.title = "參數"
     ap._optionals.title = "選項"
     ap.add_argument("audio", type=Path, metavar="錄音檔", help="錄音檔（支援 ffmpeg 可讀取的格式）")
@@ -127,7 +127,7 @@ def build_parser() -> argparse.ArgumentParser:
     add_arguments(ap)
     ap.add_argument("-h", action=_ShortHelp)
     ap.add_argument("-help", "--help", action="help", help="顯示詳細說明")
-    ap.add_argument("-v", "-V", "--version", action="version", version=f"mtr {__version__}", help="顯示版本")
+    ap.add_argument("-v", "-V", "--version", action="version", version=f"mtt {__version__}", help="顯示版本")
     ap.add_argument("--update", action=_Update)
     return ap
 
@@ -228,7 +228,7 @@ def main():
     if len(sys.argv) == 1:
         print(SHORT_HELP, end="")
         sys.exit(2)
-    if len(sys.argv) == 2 and sys.argv[1] in UPDATE_FLAGS:     # mtr update、mtr -update、mtr --update
+    if len(sys.argv) == 2 and sys.argv[1] in UPDATE_FLAGS:     # mtt update、mtt -update、mtt --update
         sys.exit(update())
     try:
         _run(build_parser().parse_intermixed_args())

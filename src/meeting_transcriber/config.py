@@ -59,14 +59,14 @@ def add_arguments(ap: argparse.ArgumentParser):
     ap.add_argument("-m", "--mode", metavar="模式",
                     help=f"每段長度：{modes}，或分鐘數（例如 -m 7）。切點選在 ±{TOLERANCE} 秒內最長的停頓。"
                          "未指定時依顯示記憶體自動選擇：可用量 7\u00a0GB 以上用 high，不足時用 mid，容納不下 mid 時用 fast。"
-                         "段越短速度越快，但同一說話人越容易被分成多個編號。環境變數 MTR_MODE")
+                         "段越短速度越快，但同一說話人越容易被分成多個編號。環境變數 MTT_MODE")
     ap.add_argument("-r", "--max-vram", metavar="GB",
                     help="顯示記憶體用量上限（GB），並以此估算同時轉錄的段數。"
-                         "未指定時以啟動時顯示卡的剩餘空間估算。環境變數 MTR_MAX_VRAM_GB")
+                         "未指定時以啟動時顯示卡的剩餘空間估算。環境變數 MTT_MAX_VRAM_GB")
     ap.add_argument("-p", "--parallel", metavar="段數",
                     help="同時轉錄的段數（未指定時依顯示記憶體估算）。容納不下時會顯示錯誤與可容納的段數；"
-                         "未指定 -m 時改選可容納該段數的最長段長。環境變數 MTR_PARALLEL")
-    ap.add_argument("--min-silence", metavar="秒", help="停頓的最短秒數（預設 0.5）。環境變數 MTR_MIN_SILENCE")
+                         "未指定 -m 時改選可容納該段數的最長段長。環境變數 MTT_PARALLEL")
+    ap.add_argument("--min-silence", metavar="秒", help="停頓的最短秒數（預設 0.5）。環境變數 MTT_MIN_SILENCE")
 
 
 def load_settings(args: argparse.Namespace) -> Settings:
@@ -75,10 +75,10 @@ def load_settings(args: argparse.Namespace) -> Settings:
     def pick(arg, flag, env):
         return (arg, flag) if arg else (_env(env), env)
 
-    mode_raw, mode_name = pick(args.mode, "-m", "MTR_MODE")
-    vram_raw, vram_name = pick(args.max_vram, "-r", "MTR_MAX_VRAM_GB")
-    parallel_raw, parallel_name = pick(args.parallel, "-p", "MTR_PARALLEL")
-    silence_raw, silence_name = pick(args.min_silence, "--min-silence", "MTR_MIN_SILENCE")
+    mode_raw, mode_name = pick(args.mode, "-m", "MTT_MODE")
+    vram_raw, vram_name = pick(args.max_vram, "-r", "MTT_MAX_VRAM_GB")
+    parallel_raw, parallel_name = pick(args.parallel, "-p", "MTT_PARALLEL")
+    silence_raw, silence_name = pick(args.min_silence, "--min-silence", "MTT_MIN_SILENCE")
 
     return Settings(
         minutes=parse_mode(mode_raw, mode_name) if mode_raw else None,

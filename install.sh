@@ -1,16 +1,16 @@
 #!/bin/sh
-# mtr 一鍵安裝（Linux）：
+# mtt 一鍵安裝（Linux）：
 #   curl -LsSf https://raw.githubusercontent.com/xthywork/meeting-transcriber/main/install.sh | sh
-# 安裝缺少的 git、ffmpeg、uv，下載專案到 ~/meeting-transcriber（已存在時更新），再以 uv 安裝 mtr。
-# 環境變數 MTR_DIR 可指定專案資料夾位置。
+# 安裝缺少的 git、ffmpeg、uv，下載專案到 ~/meeting-transcriber（已存在時更新），再以 uv 安裝 mtt。
+# 環境變數 MTT_DIR 可指定專案資料夾位置。
 set -eu
 
 main() {
-    repo="${MTR_REPO:-https://github.com/xthywork/meeting-transcriber.git}"
-    dir="${MTR_DIR:-$HOME/meeting-transcriber}"
+    repo="${MTT_REPO:-https://github.com/xthywork/meeting-transcriber.git}"
+    dir="${MTT_DIR:-$HOME/meeting-transcriber}"
 
     if ! command -v nvidia-smi >/dev/null 2>&1; then
-        echo "⚠ 找不到 nvidia-smi：mtr 需要 NVIDIA 顯示卡與 570 版以上的驅動程式，請確認已安裝驅動程式"
+        echo "⚠ 找不到 nvidia-smi：mtt 需要 NVIDIA 顯示卡與 570 版以上的驅動程式，請確認已安裝驅動程式"
     fi
 
     missing=""
@@ -39,10 +39,10 @@ main() {
         echo "更新 $dir"
         git -C "$dir" pull --ff-only
     elif [ -e "$dir" ]; then
-        echo "$dir 已存在但不是 mtr 的專案資料夾，請移除或以 MTR_DIR 指定其他位置" >&2
+        echo "$dir 已存在但不是 mtt 的專案資料夾，請移除或以 MTT_DIR 指定其他位置" >&2
         exit 1
     else
-        echo "下載 mtr 至 $dir"
+        echo "下載 mtt 至 $dir"
         git clone "$repo" "$dir"
     fi
 
@@ -50,7 +50,7 @@ main() {
     uv tool update-shell >/dev/null 2>&1 || true
 
     echo
-    echo "安裝完成。請開啟新的終端機，執行 mtr -h 查看用法。"
+    echo "安裝完成。請開啟新的終端機，執行 mtt -h 查看用法。"
     echo "第一次轉錄時會自動下載模型（約 1.9 GB）。"
 }
 

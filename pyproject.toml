@@ -40,7 +40,7 @@ Changelog = "https://github.com/xthywork/meeting-transcriber/blob/main/CHANGELOG
 dev = ["pytest"]
 
 [project.scripts]
-mtr = "meeting_transcriber.cli:main"
+mtt = "meeting_transcriber.cli:main"
 
 [build-system]
 requires = ["hatchling"]

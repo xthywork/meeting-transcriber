@@ -113,8 +113,8 @@ class Transcriber:
             tokenize=False, add_generation_prompt=True)
         eos = self.model.generation_config.eos_token_id
         self.eos = set(eos if isinstance(eos, list) else [eos])
-        # 預設以 CUDA Graph 解碼；模型結構不符或設定 MTR_DECODE=hf 時改用 Transformers 的 generate
-        self.fast_decode = os.environ.get("MTR_DECODE") != "hf"
+        # 預設以 CUDA Graph 解碼；模型結構不符或設定 MTT_DECODE=hf 時改用 Transformers 的 generate
+        self.fast_decode = os.environ.get("MTT_DECODE") != "hf"
         if self.fast_decode:
             reason = graphdecode.unsupported_reason(self.model.config.text_config, self.model.generation_config)
             if reason:

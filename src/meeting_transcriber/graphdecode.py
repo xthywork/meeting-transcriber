@@ -8,7 +8,7 @@ graph 在每批轉錄時當場錄製（每張數十毫秒），不需事先編�
 同批中已結束的段會移出計算（把最後一段搬到它的位置），之後每步只讀還在轉錄的段的 KV。
 每一步盡量使用合併過的運算（RMSNorm、q/k/v 與 gate/up 合併為一次矩陣乘法、縮放與遮罩併入注意力分數的
 矩陣乘法、殘差併入輸出投影），每層的 GPU 指令由約 50 個減為約 20 個。
-設定環境變數 MTR_DECODE=hf 可改回 Transformers 的 generate（用於對照）。
+設定環境變數 MTT_DECODE=hf 可改回 Transformers 的 generate（用於對照）。
 模型結構或預設生成設定與這裡手寫的計算不符時（見 unsupported_reason），一律改用 Transformers 的 generate；
 升級 Transformers、PyTorch 或更換模型後，需比對兩者的速度與輸出。
 """
@@ -202,8 +202,8 @@ def _restore(snap, tok, pos, step, finished, seen):
 
 def _fuse_weights(model):
     """每層的 q/k/v 與 gate/up 權重各合併成一個矩陣；原本的權重改為其中一段的 view，不多占顯示記憶體。"""
-    if getattr(model, "_mtr_fused", None) is not None:
-        return model._mtr_fused
+    if getattr(model, "_mtt_fused", None) is not None:
+        return model._mtt_fused
     fused = []
     with torch.inference_mode(False), torch.no_grad():
         for layer in model.model.language_model.layers:
@@ -216,7 +216,7 @@ def _fuse_weights(model):
             fused.append(SimpleNamespace(
                 ln1=layer.input_layernorm.weight, wqkv=wqkv, qk_norm=qk_norm, wo=a.o_proj.weight,
                 ln2=layer.post_attention_layernorm.weight, wgu=wgu, wd=m.down_proj.weight))
-    model._mtr_fused = fused
+    model._mtt_fused = fused
     return fused
 
 
