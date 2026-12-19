@@ -48,8 +48,8 @@
 
 | 項目 | 說明 |
 |---|---|
-| 作業系統 | Linux 或 Windows 10／11（64 位元） |
-| NVIDIA 顯示卡 | RTX 20 系列以後；顯示記憶體至少約 4 GB，建議 8 GB以上；需安裝 570 版以上的 NVIDIA 驅動程式 |
+| 作業系統 | Linux（64 位元） |
+| NVIDIA 顯示卡 | RTX 30 系列以後；顯示記憶體至少約 4 GB，建議 8 GB以上；需安裝 570 版以上的 NVIDIA 驅動程式 |
 | [Git](https://git-scm.com/) | 用於下載 `mtr` |
 | [ffmpeg](https://ffmpeg.org/) | 用於讀取錄音檔 |
 | [uv](https://docs.astral.sh/uv/) | 用於安裝 `mtr` 與所需的 Python 套件 |
@@ -63,17 +63,11 @@
 會自動安裝缺少的 Git、ffmpeg、uv，將專案下載到家目錄的 `meeting-transcriber` 資料夾，再安裝 `mtr`。
 NVIDIA 驅動程式需自行安裝。
 
-- **Linux**（Ubuntu／Debian；其他發行版請先自行安裝 git 與 ffmpeg）：
+Ubuntu／Debian 可直接執行；其他發行版請先自行安裝 git 與 ffmpeg：
 
-  ```bash
-  curl -LsSf https://raw.githubusercontent.com/xthywork/meeting-transcriber/main/install.sh | sh
-  ```
-
-- **Windows**（在 PowerShell 執行）：
-
-  ```powershell
-  powershell -ExecutionPolicy ByPass -c "irm https://raw.githubusercontent.com/xthywork/meeting-transcriber/main/install.ps1 | iex"
-  ```
+```bash
+curl -LsSf https://raw.githubusercontent.com/xthywork/meeting-transcriber/main/install.sh | sh
+```
 
 安裝之後：
 
@@ -106,8 +100,6 @@ NVIDIA 驅動程式需自行安裝。
 <details>
 <summary><strong>手動安裝</strong></summary>
 
-**Linux**
-
 1. 安裝 Git、ffmpeg 與 uv：
 
    ```bash
@@ -121,26 +113,6 @@ NVIDIA 驅動程式需自行安裝。
    git clone https://github.com/xthywork/meeting-transcriber.git ~/meeting-transcriber
    uv tool install -e ~/meeting-transcriber --python 3.12
    ```
-
-**Windows**
-
-1. 在 PowerShell 執行：
-
-   ```powershell
-   winget install Git.Git
-   winget install Gyan.FFmpeg
-   powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"   # 安裝 uv
-   ```
-
-2. 關閉 PowerShell 後重新開啟，再執行：
-
-   ```powershell
-   git clone https://github.com/xthywork/meeting-transcriber.git $HOME\meeting-transcriber
-   uv tool install -e $HOME\meeting-transcriber --python 3.12
-   uv tool update-shell
-   ```
-
-3. 再次關閉並重新開啟 PowerShell 後，即可使用 `mtr`。
 
 </details>
 
@@ -157,8 +129,7 @@ meeting-transcriber/
 ├── pyproject.toml          套件設定與版本
 ├── .env.example            設定檔範例
 ├── .gitignore
-├── install.sh              一鍵安裝（Linux）
-├── install.ps1             一鍵安裝（Windows）
+├── install.sh              一鍵安裝
 ├── src/meeting_transcriber/
 │   ├── __init__.py
 │   ├── cli.py              指令與說明文字
@@ -232,7 +203,7 @@ mtr 會議.m4a /data/紀錄/週會.md
 - 指定資料夾時（已存在的資料夾，或以 `/` 結尾），檔名沿用錄音檔名。
 - 輸出的資料夾必須已經存在。
 - 輸出檔已存在時，會先詢問是否覆蓋（`[y/N]`）；輸入 `y` 才會覆蓋，直接按 Enter 則取消。
-- 逐字稿一律以 UTF-8 編碼、LF 換行存檔，在 Linux 與 Windows 上內容完全相同。
+- 逐字稿一律以 UTF-8 編碼、LF 換行存檔。
 
 ### 常用選項
 
@@ -353,7 +324,7 @@ mtr -m fast -p 4 會議.m4a ./紀錄/     # 每段 5 分鐘，同時轉錄 4 段
 <details>
 <summary><strong>是否支援沒有 NVIDIA 顯示卡的電腦？</strong></summary>
 
-目前僅支援配備 NVIDIA 顯示卡的 Linux 與 Windows 電腦。
+目前僅支援配備 NVIDIA 顯示卡（RTX 30 系列以後）的 Linux 電腦。
 
 </details>
 

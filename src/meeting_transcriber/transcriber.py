@@ -21,8 +21,10 @@ PROMPT = ("请将音频转写为文本，每一段需以起始时间戳和说话
           "正文为对应的语音内容，并在段末标注结束时间戳，以清晰标明该段语音范围。")
 REPETITION_PENALTY = 1.0
 RETRY_REPETITION_PENALTY = 1.05
-MAX_SPLIT_DEPTH = 2          # 重新轉錄仍失敗時切半，最多兩層（最短約為原段長的 1/4）
-_UTTERANCE = re.compile(r"\[([\d.]+)\]\[(S\d+)\](.*?)\[([\d.]+)\]", re.S)
+MAX_SPLIT_DEPTH = 2          # 重新轉錄仍失敗時切半，最多兩層（通常約為原段長的 1/4）
+_HEAD = re.compile(r"\[(\d+(?:\.\d+)?)\]\[(S\d+)\]")         # 句首：[開始秒數][說話人]
+_TAIL = re.compile(r"\[(\d+(?:\.\d+)?)\]\s*$")                 # 句尾：[結束秒數]
+_LEFTOVER = re.compile(r"\[[^\[\]]{0,12}\]")                       # 句中殘留的格式不正確的標記
 # 同一字/詞（1–4 字，不含標點）在一句之內連續重複 30 次才視為模型卡住。
 # 正常的附和、口吃常連續 5–9 次，曾有實際連說 10 次被誤判而整段重新轉錄；
 # 真正卡住時通常一路重複到輸出上限，另由 hit_limit 判斷。
@@ -41,9 +43,41 @@ class Utterance:
     text: str
 
 
+def parse_segment(text: str, seg_len: float) -> tuple[list[tuple[float, float, str, str]], int]:
+    """解析一段的模型輸出，回傳 ([(開始秒, 結束秒, 說話人, 內容)], 格式不完整的句數)。
+    格式不完整時盡量保留文字，但不讓一處錯誤影響整段：
+    - 句中缺少或無法辨識結束時間戳時保留該句，結束時間設為開始時間（不納入聲紋計算）；
+    - 最後一句缺少結束時間戳時略過：實測靜音時模型會編出一句沒有結束時間戳的話，真實會議未見過這種情況；
+    - 第一個句首之前的文字、句中殘留的錯誤標記不列入內容；
+    - 超過該段長度的部分為補齊用的靜音，略過。"""
+    heads = list(_HEAD.finditer(text))
+    issues = int(bool(text[:heads[0].start()].strip())) if heads else 0
+    result = []
+    for h, nxt in zip(heads, heads[1:] + [None]):
+        start, speaker = float(h.group(1)), h.group(2)
+        body = text[h.end():nxt.start() if nxt else len(text)]
+        tail = _TAIL.search(body)
+        end = start
+        if tail:
+            end, body = min(max(float(tail.group(1)), start), seg_len), body[:tail.start()]
+        else:
+            issues += 1
+            if nxt is None:
+                continue
+        if _LEFTOVER.search(body):
+            body = _LEFTOVER.sub("", body)
+            issues += 1
+        body = body.strip()
+        if body and start < seg_len:
+            result.append((start, end, speaker, body))
+    return result, issues
+
+
 def failure_reason(text: str, hit_limit: bool) -> str | None:
     if hit_limit:
         return "輸出用完上限（可能卡住）"
+    if text.strip() and not _HEAD.search(text):
+        return "輸出格式無法辨識"
     for piece in _MARKER.split(text):       # 逐句檢查，不同句（含不同說話人）的重複不累加
         m = _REPEAT.search(piece)
         if m:
@@ -55,6 +89,7 @@ class Transcriber:
     def __init__(self, model_dir: Path, mem: MemoryModel, log=print):
         kvcache.install()
         self.mem, self.log = mem, log
+        self.failed: list[str] = []     # 切半後仍失敗、保留現有結果的段
         self.model = MossTranscribeDiarizeForConditionalGeneration.from_pretrained(
             model_dir, dtype=torch.bfloat16, attn_implementation="sdpa").to("cuda").eval()
         proc_cfg = json.loads((model_dir / "processor_config.json").read_text())
@@ -178,11 +213,12 @@ class Transcriber:
         finished.sort(key=lambda j: j["start"])
         utterances = []
         for n, j in enumerate(finished):
-            seg_len = j["end"] - j["start"]
-            for a, spk, text, b in _UTTERANCE.findall(j["text"]):
-                a, b, text = float(a), float(b), text.strip()
-                if text and a < seg_len:          # 超過該段長度的部分為補齊用的靜音
-                    utterances.append(Utterance(j["start"] + a, j["start"] + min(b, seg_len), n, spk, text))
+            parsed, issues = parse_segment(j["text"], j["end"] - j["start"])
+            if issues:
+                self.log(f"  ⚠ {j['label']} 有 {issues} 處輸出格式不完整，已保留可確認的文字（結尾未完成的句子略過）")
+            for a, b, spk, text in parsed:
+                utterances.append(Utterance(j["start"] + a, j["start"] + b, n, spk, text))
+        self.failed = [j["label"] for j in finished if j["fail"]]
         return utterances
 
     def close(self):

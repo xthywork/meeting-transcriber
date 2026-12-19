@@ -15,8 +15,7 @@ from .memory import FREE_RESERVED_GIB, OUTPUT_TOKENS_PER_SECOND, RESERVED_GIB
 from .config import (HIGH_MIN_GIB, IS_SOURCE_INSTALL, MODES, TOLERANCE, VERIFIED_MINUTES, WEIGHTS_DIR, add_arguments,
                      load_settings)
 
-if sys.platform.startswith("linux"):     # Windows 版 PyTorch 不支援此設定
-    os.environ.setdefault("PYTORCH_ALLOC_CONF", "expandable_segments:True")   # 減少顯示記憶體碎片
+os.environ.setdefault("PYTORCH_ALLOC_CONF", "expandable_segments:True")   # 減少顯示記憶體碎片
 os.environ.setdefault("TRANSFORMERS_VERBOSITY", "error")
 # 下載暫存與顯示卡驅動的編譯快取都放在專案資料夾內，不寫入系統的其他位置
 os.environ["HF_HOME"] = str(WEIGHTS_DIR / ".cache" / "huggingface")
@@ -210,13 +209,16 @@ def _check_writable(folder: Path) -> bool:
 
 def _save(path: Path, text: str):
     """先寫入同資料夾的暫存檔，完成後才取代目標檔；寫入失敗時既有檔案保持原狀。"""
-    tmp = path.with_name(f".{path.name}.tmp")
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")   # 名稱唯一，不會互相覆寫
     try:
-        tmp.write_text(text, encoding="utf-8", newline="\n")    # 各系統輸出一致：UTF-8、LF 換行
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
+            f.write(text)
         os.replace(tmp, path)
     except OSError as e:
-        tmp.unlink(missing_ok=True)
         sys.exit(f"無法寫入逐字稿（{e.strerror or type(e).__name__}）：{path}")
+    finally:                        # 失敗或中斷時不留下含逐字稿內容的暫存檔
+        if os.path.exists(tmp):
+            os.unlink(tmp)
 
 
 def main():
@@ -263,6 +265,8 @@ def _run(args):
     import torch
     if not torch.cuda.is_available():
         sys.exit("需要 NVIDIA 顯示卡（CUDA）")
+    if torch.cuda.get_device_capability(0) < (8, 0):     # 模型以 bf16 運算，RTX 30 系列起才有原生支援
+        sys.exit(f"需要 RTX 30 系列以後的 NVIDIA 顯示卡（目前為 {torch.cuda.get_device_name(0)}）")
 
     from .memory import GIB, MemoryModel
     from .weights import ensure_weights
@@ -313,7 +317,7 @@ def _run(args):
     finally:
         transcriber.close()
     if not utterances:
-        log("⚠ 沒有辨識到任何語音")
+        sys.exit("沒有辨識到任何語音，未寫入逐字稿" + ("，既有檔案保持原狀" if output.exists() else ""))
     log(f"轉錄完成（{(time.time() - t0) / 60:.1f} 分鐘），對應各段說話人…")
 
     from .speakers import assign_speakers
@@ -328,7 +332,8 @@ def _run(args):
         names = {(u.segment, u.speaker): f"{u.speaker}@{fmt_time(starts[u.segment])}" for u in utterances}
         speakers = "未完成跨段說話人對應"
     _save(output, format_transcript(utterances, names))
-    log(f"完成：{output}（共 {(time.time() - t0) / 60:.1f} 分鐘，{speakers}，顯示記憶體峰值 {peak:.1f} GB）")
+    failed = f"，⚠ {len(transcriber.failed)} 段未能完整轉錄（{'、'.join(transcriber.failed)}）" if transcriber.failed else ""
+    log(f"完成：{output}（共 {(time.time() - t0) / 60:.1f} 分鐘，{speakers}，顯示記憶體峰值 {peak:.1f} GB）{failed}")
 
 
 if __name__ == "__main__":

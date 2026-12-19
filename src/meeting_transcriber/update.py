@@ -36,8 +36,8 @@ def update() -> int:
     pull = _git("pull", "--ff-only")
     if pull.returncode:
         sys.exit("無法下載最新版：\n" + (pull.stderr or pull.stdout).strip() +
-                 "\n請確認網路連線；若曾修改專案資料夾內的檔案，請先還原（git -C "
-                 f"\"{PROJECT_DIR}\" restore .）再更新")
+                 "\n請先確認網路連線。若訊息提到檔案有修改或衝突，表示專案資料夾內的檔案曾被修改，"
+                 f"可執行 git -C \"{PROJECT_DIR}\" status 查看是哪些檔案；需要保留的修改請先備份，再處理後重新更新")
     after = _git("rev-parse", "HEAD").stdout.strip()
     latest = _project_version()
     if before == after and __version__ == latest:
