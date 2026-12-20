@@ -32,6 +32,7 @@ SHORT_HELP = f"""用法：mtt [選項] 錄音檔 [輸出檔]
   -m 模式      每段長度：{' / '.join(f'{k}（{v} 分）' for k, v in MODES.items())}，或分鐘數；未指定時依顯示記憶體自動選擇
   -r GB        顯示記憶體用量上限；未指定時以顯示卡的剩餘空間估算
   -p 段數      同時轉錄的段數；未指定時依顯示記憶體估算
+  -d 方式      解碼方式：spec（預設）/ graph（1.0.0 方式）/ hf（最慢）；通常不需指定
   -h           顯示簡短說明
   -help        顯示詳細說明
   -v           顯示版本
@@ -304,7 +305,7 @@ def _run(args):
     from .transcriber import Transcriber
     log("載入轉錄模型…")
     try:
-        transcriber = Transcriber(asr_dir, mem, log=log)
+        transcriber = Transcriber(asr_dir, mem, log=log, decode=cfg.decode)
     except torch.cuda.OutOfMemoryError:
         sys.exit("顯示記憶體不足，無法載入模型：請調高 -r 或關閉其他使用顯示卡的程式")
     try:

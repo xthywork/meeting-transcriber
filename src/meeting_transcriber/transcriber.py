@@ -1,7 +1,6 @@
 """MOSS-Transcribe-Diarize 批次轉錄：同時轉錄多段，失敗的段重新轉錄或切半。"""
 import gc
 import json
-import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -94,7 +93,7 @@ def failure_reason(text: str, hit_limit: bool) -> str | None:
 
 
 class Transcriber:
-    def __init__(self, model_dir: Path, mem: MemoryModel, log=print):
+    def __init__(self, model_dir: Path, mem: MemoryModel, log=print, decode: str = "spec"):
         kvcache.install()
         self.mem, self.log = mem, log
         self.failed: list[str] = []     # 切半後仍失敗、保留現有結果的段
@@ -114,7 +113,7 @@ class Transcriber:
         eos = self.model.generation_config.eos_token_id
         self.eos = set(eos if isinstance(eos, list) else [eos])
         # 兩種 CUDA Graph 解碼共用相同的模型結構與生成設定檢查。
-        self.decode_mode = os.environ.get("MTT_DECODE", "spec")
+        self.decode_mode = decode
         if self.decode_mode != "hf":
             reason = graphdecode.unsupported_reason(self.model.config.text_config, self.model.generation_config)
             if reason:
