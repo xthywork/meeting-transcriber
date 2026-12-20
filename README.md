@@ -140,7 +140,8 @@ meeting-transcriber/
 │   ├── config.py           選項與環境變數
 │   ├── audio.py            讀取錄音、依停頓切段
 │   ├── transcriber.py      轉錄流程與自動重新轉錄
-│   ├── graphdecode.py      加速解碼
+│   ├── specdecode.py       推測解碼（預設）
+│   ├── graphdecode.py      逐字解碼（-d graph）
 │   ├── kvcache.py          解碼用的記憶體配置
 │   ├── memory.py           估算同時轉錄的段數
 │   ├── speakers.py         以聲紋統一說話人編號
