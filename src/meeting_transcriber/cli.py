@@ -8,6 +8,7 @@ import tempfile
 import time
 import warnings
 from pathlib import Path
+from string import ascii_letters, digits, punctuation
 
 from . import __version__
 from .update import FLAGS as UPDATE_FLAGS, update
@@ -22,6 +23,11 @@ os.environ["HF_HOME"] = str(WEIGHTS_DIR / ".cache" / "huggingface")
 os.environ["CUDA_CACHE_PATH"] = str(WEIGHTS_DIR / ".cache" / "nv")
 warnings.filterwarnings("ignore")      # 相依套件的棄用提醒，與使用者無關
 
+PLAIN_GAP = 2.0       # plain：兩句間隔達此秒數就另起一段
+PLAIN_LENGTH = 200    # plain：段落達此字數後，從下一句換段，不拆句
+PLAIN_SPACE_AFTER = ascii_letters + digits + punctuation    # 前一句以可見 ASCII 字元結尾
+PLAIN_SPACE_BEFORE = ascii_letters + digits + "([{<'\""    # 後一句以半形英數字、左括號或引號開頭
+
 SHORT_HELP = f"""用法：mtt [選項] 錄音檔 [輸出檔]
 
   錄音檔       ffmpeg 可讀取的錄音或影片檔
@@ -33,6 +39,7 @@ SHORT_HELP = f"""用法：mtt [選項] 錄音檔 [輸出檔]
   -r GB        顯示記憶體用量上限；未指定時以顯示卡的剩餘空間估算
   -p 段數      同時轉錄的段數；未指定時依顯示記憶體估算
   -d 方式      解碼方式：spec（預設）/ graph（1.0.0 方式）/ hf（最慢）；通常不需指定
+  -f 格式      輸出格式：meeting（預設，時間與說話人）/ text（逐句標時間）/ plain（只留正文，分段）
   -h           顯示簡短說明
   -help        顯示詳細說明
   -v           顯示版本
@@ -92,7 +99,7 @@ class _Parser(argparse.ArgumentParser):
 def build_parser() -> argparse.ArgumentParser:
     ap = _Parser(
         allow_abbrev=False, prog="mtt", usage="mtt [選項] 錄音檔 [輸出檔]", add_help=False, formatter_class=_Formatter,
-        description="使用 MOSS-Transcribe-Diarize 將會議錄音轉為逐字稿，並標註整場一致的說話人（P01、P02…）。\n"
+        description="使用 MOSS-Transcribe-Diarize 將會議錄音轉為逐字稿，預設標註整場一致的說話人（P01、P02…）。\n"
                     "每次換人一行：[分:秒] P01：內容（超過一小時為 [時:分:秒]）。",
         epilog=f"""每段長度與速度（2 小時會議，未指定 -r、-p，顯示卡未被其他程式占用）：
   段越短，可同時轉錄的段數越多、速度越快；但每段內各人的語音較少，
@@ -116,6 +123,8 @@ def build_parser() -> argparse.ArgumentParser:
   mtt 會議.m4a                     存為 ./會議.md
   mtt 會議.m4a ./紀錄/週會.md      存為 ./紀錄/週會.md
   mtt 會議.m4a ~/紀錄/             存為 ~/紀錄/會議.md
+  mtt -f text 訪談.m4a              每句一行，保留時間
+  mtt -f plain 演講.m4a             只留正文，合併成段落
   mtt -m fast 會議.m4a
   mtt -m 7 -r 10 會議.m4a ./紀錄/
   mtt -m fast -p 4 會議.m4a ./週會.md""")
@@ -145,6 +154,28 @@ def format_transcript(utterances, names) -> str:
             lines.append(f"[{fmt_time(u.start)}] {who}：{u.text}")
             last = who
     return "\n".join(lines) + "\n"
+
+
+def format_text(utterances) -> str:
+    """每句一行，保留開始時間。"""
+    from .audio import fmt_time
+    return "".join(f"[{fmt_time(u.start)}] {u.text}\n" for u in utterances)
+
+
+def format_plain(utterances) -> str:
+    """依段內換人、停頓與字數分段，段落間空一行。"""
+    paragraphs = []
+    prev = None
+    for u in utterances:
+        # 不同轉錄段的說話人編號各自從頭編起，不能跨段比較。
+        if (prev is None or (u.segment == prev.segment and u.speaker != prev.speaker)
+                or u.start - prev.end >= PLAIN_GAP or len(paragraphs[-1]) >= PLAIN_LENGTH):
+            paragraphs.append(u.text)
+        else:
+            space = " " if prev.text[-1] in PLAIN_SPACE_AFTER and u.text[0] in PLAIN_SPACE_BEFORE else ""
+            paragraphs[-1] += space + u.text
+        prev = u
+    return "\n\n".join(paragraphs) + "\n"
 
 
 def choose_segment(cfg, mem, budget: float, reserved: float = RESERVED_GIB) -> tuple[float, int, str]:
@@ -273,7 +304,8 @@ def _run(args):
     from .memory import GIB, MemoryModel
     from .weights import ensure_weights
 
-    asr_dir, speaker_dir = ensure_weights(WEIGHTS_DIR, log)
+    meeting = cfg.format == "meeting"
+    asr_dir, speaker_dir = ensure_weights(WEIGHTS_DIR, log, need_speaker=meeting)
     mem = MemoryModel.from_model_dir(asr_dir)
     total_vram = torch.cuda.get_device_properties(0).total_memory / GIB
     free = torch.cuda.mem_get_info()[0] / GIB
@@ -320,20 +352,26 @@ def _run(args):
         transcriber.close()
     if not utterances:
         sys.exit("沒有辨識到任何語音，未寫入逐字稿" + ("，既有檔案保持原狀" if output.exists() else ""))
-    log(f"轉錄完成（{(time.time() - t0) / 60:.1f} 分鐘），對應各段說話人…")
-
-    from .speakers import assign_speakers
-    try:
-        names = assign_speakers(utterances, read_segment(args.audio, 0, total), speaker_dir)
-        speakers = f"{len(set(names.values()))} 位說話人"
-    except Exception as e:     # 說話人對應失敗時仍保留逐字稿
-        log(f"⚠ 跨段說話人對應失敗（{type(e).__name__}），改以「段內編號@該段起始時間」標示說話人")
-        starts = {}
-        for u in utterances:
-            starts.setdefault(u.segment, u.start)
-        names = {(u.segment, u.speaker): f"{u.speaker}@{fmt_time(starts[u.segment])}" for u in utterances}
-        speakers = "未完成跨段說話人對應"
-    _save(output, format_transcript(utterances, names))
+    elapsed = (time.time() - t0) / 60
+    if meeting:
+        log(f"轉錄完成（{elapsed:.1f} 分鐘），對應各段說話人…")
+        from .speakers import assign_speakers
+        try:
+            names = assign_speakers(utterances, read_segment(args.audio, 0, total), speaker_dir)
+            speakers = f"{len(set(names.values()))} 位說話人"
+        except Exception as e:     # 說話人對應失敗時仍保留逐字稿
+            log(f"⚠ 跨段說話人對應失敗（{type(e).__name__}），改以「段內編號@該段起始時間」標示說話人")
+            starts = {}
+            for u in utterances:
+                starts.setdefault(u.segment, u.start)
+            names = {(u.segment, u.speaker): f"{u.speaker}@{fmt_time(starts[u.segment])}" for u in utterances}
+            speakers = "未完成跨段說話人對應"
+        transcript = format_transcript(utterances, names)
+    else:
+        log(f"轉錄完成（{elapsed:.1f} 分鐘），{cfg.format} 格式略過聲紋對應")
+        speakers = "不標註說話人"
+        transcript = format_text(utterances) if cfg.format == "text" else format_plain(utterances)
+    _save(output, transcript)
     failed = f"，⚠ {len(transcriber.failed)} 段未能完整轉錄（{'、'.join(transcriber.failed)}）" if transcriber.failed else ""
     log(f"完成：{output}（共 {(time.time() - t0) / 60:.1f} 分鐘，{speakers}，顯示記憶體峰值 {peak:.1f} GB）{failed}")
 

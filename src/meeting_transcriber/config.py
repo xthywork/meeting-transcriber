@@ -17,6 +17,7 @@ HIGH_MIN_GIB = 7        # 自動選擇：可用量不足 7 GB 時不選 high，�
 VERIFIED_MINUTES = 15   # 已驗證的最長段長；實測 30 分鐘會遺漏結尾
 # 解碼方式：spec 推測解碼（預設）、graph 逐字 CUDA Graph（1.0.0）、hf Transformers generate（最慢）
 DECODES = ("spec", "graph", "hf")
+FORMATS = ("meeting", "text", "plain")
 
 
 @dataclass(frozen=True)
@@ -26,6 +27,7 @@ class Settings:
     parallel: int | None        # None：依顯示記憶體估算
     min_silence: float
     decode: str                 # DECODES 之一
+    format: str                 # FORMATS 之一
 
 
 def _env(name: str) -> str | None:
@@ -73,6 +75,9 @@ def add_arguments(ap: argparse.ArgumentParser):
     ap.add_argument("-d", "--decode", metavar="方式",
                     help="解碼方式：spec（推測解碼，預設）、graph（1.0.0 的逐字解碼）、hf（一般解碼，最慢）。"
                          "spec 發生錯誤時會自動依序改用 graph、hf；在其他顯示卡上遇到問題時可用 -d graph 排除。環境變數 MTT_DECODE")
+    ap.add_argument("-f", "--format", metavar="格式",
+                    help="輸出格式：meeting（預設，換人換行，標註時間與說話人）、text（每句一行，只標註時間）、"
+                         "plain（只留正文，依換人、停頓與長度分段）。text 與 plain 略過聲紋對應。環境變數 MTT_FORMAT")
 
 
 def load_settings(args: argparse.Namespace) -> Settings:
@@ -88,6 +93,9 @@ def load_settings(args: argparse.Namespace) -> Settings:
     decode_raw, decode_name = pick(args.decode, "-d", "MTT_DECODE")
     if decode_raw and decode_raw not in DECODES:
         raise SystemExit(f"{decode_name} 必須是 {'、'.join(DECODES)}（目前為「{decode_raw}」）")
+    format_raw, format_name = pick(args.format, "-f", "MTT_FORMAT")
+    if format_raw and format_raw not in FORMATS:
+        raise SystemExit(f"{format_name} 必須是 {'、'.join(FORMATS)}（目前為「{format_raw}」）")
 
     return Settings(
         minutes=parse_mode(mode_raw, mode_name) if mode_raw else None,
@@ -95,4 +103,5 @@ def load_settings(args: argparse.Namespace) -> Settings:
         parallel=_integer(parallel_raw, parallel_name) if parallel_raw else None,
         min_silence=_number(silence_raw, silence_name, 0.1, 5) if silence_raw else 0.5,
         decode=decode_raw or "spec",
+        format=format_raw or "meeting",
     )
